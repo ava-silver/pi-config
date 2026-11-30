@@ -14,13 +14,15 @@ Use `terminal-browser` for every browser task. It runs a real Chromium browser i
 
 Work only in your own browser, in its tab 1. Inactive tabs throttle timers and skip `IntersectionObserver` and visibility callbacks, which breaks timing tests.
 
-A window nobody has viewed renders at 640x384, which gives the page a ~316px CSS width. The script sets 1280x800 with `set viewport 1280 800`, which persists across navigation. Zoom keys don't change the size; run `set viewport` again for another size.
+A window nobody has viewed renders at 640x384, which gives the page a ~316px CSS width. The script sets 1280x800 with `set viewport 1280 800`, which persists across navigation. Run `set viewport` again for another size.
+
+Chromium also saves a zoom level per host in the shared profile, so one host can open zoomed (for example `devicePixelRatio` 2.06 and a 620px CSS width) while others don't. `set viewport` and CDP key presses don't reset it. Send `ctrl+0` to the browser's pane instead: `rex send-key -s "$REX_SESSION" -b <pane from terminal-browser ls> ctrl+0`. Check `devicePixelRatio` and `innerWidth` after each navigation to a new host.
 
 ## Log in
 
 When a page shows a login screen, log in yourself with saved auth: choose SSO, a saved account, or a remembered session. Ask the user only when login needs a password, MFA, or another secret.
 
-Datadog preview hosts (`app-<hash>.datadoghq.com`) don't share the `app.datadoghq.com` login, and their login page treats the hash as an org subdomain. Copy the session instead: read `dogweb` and `dogwebu` from `cookies get` on `app.datadoghq.com`, then run `cookies set <name> <value> --domain <host> --path / --secure --httpOnly` for each preview host. Keep the values in shell variables, and never print them.
+Datadog preview hosts (`app-<hash>.datadoghq.com` on prod, `dd-<hash>.datad0g.com` on staging) don't share the main host's login, and their login page treats the hash as an org subdomain. Copy the session instead: read `dogweb` and `dogwebu` from `cookies get` on the main host (`app.datadoghq.com` or `dd.datad0g.com`), then run `cookies set <name> <value> --domain <host> --path / --secure --httpOnly` for each preview host. Keep the values in shell variables, and never print them.
 
 ## Drive the browser
 
@@ -39,4 +41,4 @@ When you finish, run `terminal-browser action --browser <key> --tab 1 done` to c
 
 ## Give subagents browsers
 
-Open and log in one browser per subagent. Give each subagent its key, tell it to follow this skill, and say what it may change. Close each browser after its subagent reports back.
+Open and log in one browser per subagent. Give each subagent its key, tell it to follow this skill, and say what it may change. Close each browser after its subagent reports back. Tell subagents never to run repository scripts that open the user's own browser or read its cookies (for example dd-source's `get-staging-cookie`); they get sessions from their assigned browser instead.

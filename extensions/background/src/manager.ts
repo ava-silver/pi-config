@@ -26,9 +26,10 @@ import type {
   SubagentStatus,
   TranscriptItem,
 } from "./domain.ts";
-import { execHc, makeHcBackend, makeTerminalBackend } from "./backends/hc.ts";
+import { execHc, makeHcBackend } from "./backends/hc.ts";
 import { execRex, rexHost } from "./backends/rex.ts";
 import { resumePiSession, spawnPiSession } from "./backends/pi.ts";
+import { makeTerminalBackend } from "./backends/terminal.ts";
 import { ConcurrencyLimitError, SendError, SpawnError } from "./domain.ts";
 
 export const MAX_RUNNING = 16;

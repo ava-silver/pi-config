@@ -9,7 +9,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { ManagedRuntime } from "effect";
-import { type HcRunner, hcHost, makeHcBackend, makeTerminalBackend } from "./src/backends/hc.ts";
+import { type HcRunner, hcHost, makeHcBackend } from "./src/backends/hc.ts";
+import { makeTerminalBackend } from "./src/backends/terminal.ts";
 import { appendLine, CHANNEL_ENV, channelPaths, isParentCommand, tailJsonl } from "./src/channel.ts";
 import type { SpawnTask, SubagentEvent } from "./src/domain.ts";
 import { makeSubagentManagerLayer, SubagentManager, type SubagentManagerShape } from "./src/manager.ts";
@@ -23,7 +24,7 @@ interface FakeHc {
   stop(): void;
 }
 
-/** Scripted child: answers each send with "echo: <text>"; "ASK" asks the parent first; compactions succeed. */
+/** Scripted child: answers each send with "echo: <text>"; "ASK" asks the parent first; "HANG" never settles; compactions succeed. */
 function startChild(dir: string, sessionFile: string) {
   const paths = channelPaths(dir);
   const emit = (event: SubagentEvent) => appendLine(paths.events, event);
@@ -37,6 +38,7 @@ function startChild(dir: string, sessionFile: string) {
     if (value.type === "send") {
       emit({ _tag: "RunStarted" });
       emit({ _tag: "UserMessage", text: value.text });
+      if (value.text === "HANG") return;
       if (value.text === "ASK") emit({ _tag: "QuestionAsked", question: { id: "q-1", text: "Which file?" } });
       else settle(`echo: ${value.text}`);
     } else if (value.type === "answer") {
@@ -148,6 +150,20 @@ test("messaging an hc subagent whose pi exited starts it again on its session fi
     await runTool(runtime, manager.message(snap.id, "second"));
     await runTool(runtime, manager.waitFor([snap.id]));
     assert.equal(manager.view.get(snap.id)?.finalText, "echo: second");
+    const runs = fake.calls.filter(([command]) => command === "run");
+    assert.equal(runs.length, 2);
+    assert.ok(runs[1]?.join(" ").includes("--session /tmp/child-session.jsonl"));
+  });
+});
+
+test("a subagent whose terminal closes mid-run continues in a new terminal on its session file", async () => {
+  await withManager(async (manager, fake, runtime) => {
+    const snap = await runTool(runtime, manager.spawn(task("HANG")));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    fake.exitAll();
+
+    await runTool(runtime, manager.waitFor([snap.id]));
+    assert.match(manager.view.get(snap.id)?.finalText ?? "", /^echo: .*Continue where you left off/);
     const runs = fake.calls.filter(([command]) => command === "run");
     assert.equal(runs.length, 2);
     assert.ok(runs[1]?.join(" ").includes("--session /tmp/child-session.jsonl"));

@@ -7,7 +7,7 @@
 
 import { execFile } from "node:child_process";
 import * as path from "node:path";
-import type { TerminalHost } from "./hc.ts";
+import type { TerminalHost } from "./terminal.ts";
 
 const REX_TIMEOUT_MS = 15_000;
 const SHELL = "com.superlogical.terminal.shell";
