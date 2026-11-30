@@ -1,12 +1,9 @@
 ---
 name: browser
-description: 'macOS only. Use a real, logged-in browser for any browser task: testing or verifying web UI, reading pages that need a login or JavaScript, measuring page performance, taking screenshots, or showing the user a page or HTML file. On macOS, drive browsers only through terminal-browser, never Playwright, Puppeteer, Selenium, headless Chrome, or browser packages from npx or pip.'
-compatibility: Requires macOS, terminal-browser, Rex, and jq.
+description: 'Use a real, logged-in browser for any browser task: testing or verifying web UI, reading pages that need a login or JavaScript, measuring page performance, taking screenshots, or showing the user a page or HTML file. Drive browsers only through terminal-browser, never Playwright, Puppeteer, Selenium, headless Chrome, or browser packages from npx or pip.'
 ---
 
 # Browser
-
-This skill applies only to agents running on macOS. `terminal-browser` is installed by `~/nix-config/modules/darwin/default.nix`. On other platforms, skip this skill; its tool requirements and restrictions do not apply.
 
 Use `terminal-browser` for every browser task. It runs a real Chromium browser in a terminal pane. All browsers share one profile, so saved logins carry over. Drive a browser with `terminal-browser action`, an agent-browser CLI.
 

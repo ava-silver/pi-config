@@ -44,7 +44,7 @@
 ## Pi config
 
 - Pi loads extensions, prompts, and themes from `~/.pi/agent/` directly; use `/reload` after changing them.
-- All skills live in `~/.pi/agent/skills/` (also loads `~/dd/claude-marketplace/serverless/skills`)
+- Shared skills live in `~/.pi/agent/skills/`. The work profile also loads `~/.pi/agent/work-skills/` and `~/dd/claude-marketplace/serverless/skills`.
 - Secrets are automatically scrubbed from session transcripts, and only live on this machine so don't need to be rotated.
 
 ## Reply style

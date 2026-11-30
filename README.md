@@ -33,7 +33,7 @@ The `.gitignore` ignores new paths by default to prevent runtime state from bein
 
 ## Skills
 
-Skills live in `skills/<name>/SKILL.md`, which Pi loads from the agent directory automatically. A pre-commit hook validates their front matter.
+Shared skills live in `skills/<name>/SKILL.md`, which Pi loads automatically. Work-only skills live in `work-skills/<name>/SKILL.md`; only the work profile's `settings.json` includes `~/.pi/agent/work-skills`. A pre-commit hook validates both directories' front matter.
 
 ## Settings
 

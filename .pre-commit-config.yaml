@@ -3,9 +3,9 @@ repos:
     rev: v6.0.0
     hooks:
       - id: trailing-whitespace
-        files: ^skills/
+        files: ^(skills|work-skills)/
       - id: end-of-file-fixer
-        files: ^skills/
+        files: ^(skills|work-skills)/
 
   - repo: local
     hooks:
@@ -31,4 +31,4 @@ repos:
         name: validate skill metadata
         entry: bun scripts/validate-skills.ts
         language: system
-        files: ^skills/[^/]+/SKILL\.md$
+        files: ^(skills|work-skills)/[^/]+/SKILL\.md$

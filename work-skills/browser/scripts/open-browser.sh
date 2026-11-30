@@ -4,11 +4,6 @@
 # (in a new Rex session when run outside Rex), sets a 1280x800 viewport, and
 # prints the browser key, URL, title, innerWidth, and close command as JSON.
 set -euo pipefail
-if [[ $(uname -s) != Darwin ]]; then
-  echo "This browser helper requires macOS." >&2
-  exit 1
-fi
-
 name=$1 url=$2
 open=(terminal-browser open "$url" --no-merge)
 # The browser lives in Rex; without this, terminal-browser looks for the
