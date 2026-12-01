@@ -5,7 +5,13 @@ import { readCredentials } from "./credentials.ts";
 
 const MCP_URL = "https://mcp.slack.com/mcp";
 const REQUEST_TIMEOUT_MS = 60_000;
-const AUTH_REQUIRED = "Slack authentication required. Call slack_auth, then retry the Slack operation.";
+const AUTH_REQUIRED = "Slack authentication required. Ask the user to run /slack-auth.";
+
+export class SlackAuthRequiredError extends Error {
+  constructor() {
+    super(AUTH_REQUIRED);
+  }
+}
 
 interface JsonRpcError {
   message?: string;
@@ -35,17 +41,17 @@ async function forward(body: string, accessToken: string, signal?: AbortSignal):
 
 async function request(body: string, signal?: AbortSignal): Promise<Response> {
   const credentials = await readCredentials(signal);
-  if (!credentials?.accessToken) throw new Error(AUTH_REQUIRED);
+  if (!credentials?.accessToken) throw new SlackAuthRequiredError();
 
   const response = await forward(body, credentials.accessToken, signal);
   if (response.status !== 401) return response;
-  if (!credentials.refreshToken) throw new Error(AUTH_REQUIRED);
+  if (!credentials.refreshToken) throw new SlackAuthRequiredError();
 
   try {
     const refreshed = await refreshCredentials(credentials.refreshToken, signal);
     return await forward(body, refreshed.accessToken, signal);
   } catch {
-    throw new Error(AUTH_REQUIRED);
+    throw new SlackAuthRequiredError();
   }
 }
 
@@ -92,7 +98,7 @@ export async function callSlackTool(
     params: { name, arguments: args },
   });
   const response = await request(body, signal);
-  if (response.status === 401) throw new Error(AUTH_REQUIRED);
+  if (response.status === 401) throw new SlackAuthRequiredError();
   if (!response.ok) throw new Error(`Slack request failed: ${response.status} ${response.statusText}`);
 
   const payload = parseResponse(await response.text());

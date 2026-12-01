@@ -178,10 +178,9 @@ export const PRETTY_EXPORT_JS = `
             return { badge: 'subagents', summary: 'list' };
           case 'slack_search':
             return { badge: 'slack', summary: 'search ' + compactLine(args.query || '', 120) };
-          case 'slack_read_channel':
-            return { badge: 'slack', summary: 'read ' + String(args.channel || '') };
-          case 'slack_read_thread':
-            return { badge: 'slack', summary: 'thread ' + String(args.channel || '') };
+          case 'slack_read':
+            if (args.file_id) return { badge: 'slack', summary: 'file ' + String(args.file_id) };
+            return { badge: 'slack', summary: (args.message_ts ? 'thread ' : 'read ') + String(args.channel || '') };
           case 'slack_create_draft':
             return { badge: 'slack draft', summary: String(args.channel || '') + ' · ' + compactLine(args.message || '', 90) };
           case 'background_shell_run':
