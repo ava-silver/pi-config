@@ -105,8 +105,13 @@ export async function resolveChannel(channel: string, signal?: AbortSignal): Pro
   const value = channel.trim();
   if (/^[CGDU][A-Z0-9]+$/.test(value)) return value;
 
-  const result = await callSlackTool("slack_search_channels", { query: value.replace(/^#/, ""), limit: 1 }, signal);
-  const match = result.match(/"(?:channel_)?id"\s*:\s*"([CG][A-Z0-9]+)"/);
-  if (!match?.[1]) throw new Error(`Could not find Slack channel ${channel}. Use a channel ID instead.`);
-  return match[1];
+  const name = value.replace(/^#/, "");
+  const result = await callSlackTool("slack_search_channels", { query: name, limit: 10 }, signal);
+  const channels = Array.from(
+    result.matchAll(/Name:\s*#?([^\s\\]+)[\s\S]*?archives\\?\/([CG][A-Z0-9]+)/g),
+    ([, channelName = "", id = ""]) => ({ channelName, id }),
+  );
+  const match = channels.find((c) => c.channelName === name);
+  if (!match) throw new Error(`Could not find Slack channel ${channel}. Use a channel ID instead.`);
+  return match.id;
 }
