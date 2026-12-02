@@ -9,7 +9,7 @@ allowed-tools: Bash(gh api:*), Bash(gh pr view:*), Bash(gh pr diff:*), AskUserQu
 
 ## Key Rules
 
-1. **All actionable comments must be inline** -- GitHub's review body doesn't support threaded replies. Body = brief summary only.
+1. **All actionable comments must be inline (line or file-level)** -- GitHub's review body doesn't support threaded replies. Body = brief summary only.
 2. **Label every review `Automated AI Review`** -- GitHub reviews have no title field, so start the `body` with `## Automated AI Review (human curated)`, followed by the brief summary.
 3. **Post only validated assertions** -- state verified findings directly; phrase unverified ones as questions; drop speculation not worth asking.
 4. **Ask for approval level first** (COMMENT / REQUEST_CHANGES / APPROVE) via AskUserQuestion before posting anything.
@@ -38,5 +38,17 @@ PAYLOAD
 ```
 
 For multi-line spans add `"start_line"` and `"start_side": "RIGHT"`.
+
+### File-level comments
+
+Use a file-level comment when a finding applies to a whole file rather than a line. GitHub only accepts comments on files in the PR diff; for a file outside it, attach the comment to the closest related file in the diff. REST can't create file-level comments, so keep them in the same review:
+
+1. Post the payload above without `"event"` so the review stays `PENDING`, and note its `id` and `node_id`.
+2. Add each file-level comment:
+   ```bash
+   gh api graphql -f query='mutation($rid:ID!,$path:String!,$body:String!){addPullRequestReviewThread(input:{pullRequestReviewId:$rid,path:$path,body:$body,subjectType:FILE}){thread{id}}}' \
+     -f rid=<node_id> -f path=<path> -f body=<body>
+   ```
+3. Submit: `gh api repos/{owner}/{repo}/pulls/{number}/reviews/<id>/events -X POST -f event=<EVENT>`
 
 7. Report success and link to the review.
