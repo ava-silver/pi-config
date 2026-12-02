@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { mapWithConcurrency } from "../shared/concurrency.ts";
 
 const DAY_MS = 86_400_000;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -13,6 +14,7 @@ const SINGLE_ENTRY: EntryLimits = { bytes: 46_000, lines: 1500, hint: "entry cut
 const TOOL_RESULT_ENTRY: EntryLimits = { bytes: 16_000, lines: 400, hint: "read this entry alone for the rest" };
 const UNLIMITED: EntryLimits = { bytes: Infinity, lines: Infinity, hint: "" };
 const MAX_HEADER_BYTES = 1024 * 1024;
+const HEADER_CONCURRENCY = 32;
 const FILENAME = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z_(.+)\.jsonl$/;
 
 /** `calls` shows full tool-call arguments but no results; `full` adds results. */
@@ -77,7 +79,8 @@ export function searchRoots(cwd: string): [string, string] {
 }
 
 async function readHeaderCwd(path: string): Promise<string | undefined> {
-  const lines = createInterface({ input: createReadStream(path, { encoding: "utf8", end: MAX_HEADER_BYTES }) });
+  const input = createReadStream(path, { encoding: "utf8", end: MAX_HEADER_BYTES });
+  const lines = createInterface({ input });
   try {
     for await (const first of lines) {
       const cwd: unknown = JSON.parse(first)?.cwd;
@@ -87,6 +90,8 @@ async function readHeaderCwd(path: string): Promise<string | undefined> {
     // Unreadable or malformed header: treat as no cwd.
   } finally {
     lines.close();
+    // Closing readline leaves the stream and its file descriptor open.
+    input.destroy();
   }
   return undefined;
 }
@@ -115,13 +120,11 @@ export async function listSessionFiles(
   );
   const sorted = perDir.flat().toSorted((a, b) => b.startedAt - a.startedAt);
   // Directory names are a lossy encoding of the cwd, so confirm against the session header.
-  const inCwd = await Promise.all(
-    sorted.map(async (file) => {
-      if (roots === undefined) return true;
-      const cwd = await readHeaderCwd(file.path);
-      return cwd !== undefined && roots.some((root) => cwd === root || cwd.startsWith(root + sep));
-    }),
-  );
+  const inCwd = await mapWithConcurrency(sorted, HEADER_CONCURRENCY, async (file) => {
+    if (roots === undefined) return true;
+    const cwd = await readHeaderCwd(file.path);
+    return cwd !== undefined && roots.some((root) => cwd === root || cwd.startsWith(root + sep));
+  });
   const candidates = sorted.filter((_, index) => inCwd[index]);
   if (options.since === undefined) return candidates;
   const since = options.since;
