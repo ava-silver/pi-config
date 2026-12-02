@@ -22,7 +22,7 @@
 | `ui-performance.ts`     | Records event-loop stalls of at least one second to `~/.pi/agent/ui-blocking.jsonl`.                                                                                                                                                                                                                                              |
 
 | `session-secret-redaction/` | Redacts detected secrets from Pi session files. |
-| `session-history/` | `session_search` and `session_read`: search past sessions (current repo and its worktrees, last 60 days by default) and read them as markdown transcripts. |
+| `session-history/` | `session_search` and `session_read`: search past sessions (current repo and its worktrees, last 60 days by default) and read them as markdown transcripts. `/standup [since]`: summarizes your `~/dd` git commits and Pi sessions since the previous workday with DeepSeek Flash. |
 | `shell.ts` | Runs shell commands with zsh aliases and escalating cancellation. |
 | `skill-anywhere.ts` | Enables skill autocomplete and invocation anywhere in a prompt. |
 | `slack-mcp/` | Searches Slack, reads channels, threads, and files, and creates message drafts. |

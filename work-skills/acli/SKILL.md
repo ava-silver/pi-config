@@ -10,6 +10,12 @@ Use `acli` directly for Jira and Confluence. Do not use an MCP server.
 
 Use `--json` when you need structured output. For write commands, ask for confirmation when the user has not already requested the change, then pass `--yes`.
 
+## Writing tickets
+
+Write about intent: why the work matters and what done looks like, only at the level of detail that's actually been decided. Investigate before writing so what you state is accurate; if something needs a human call, ask instead of writing it down as a question. Don't restate what the title implies.
+
+When the intent changes during the work, update the ticket to say so, including why when it came from a decision.
+
 ## Common commands
 
 ```bash

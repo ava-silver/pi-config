@@ -6,8 +6,10 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  BorderedLoader,
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_LINES,
   getAgentDir,
@@ -24,6 +26,11 @@ import {
   readSession,
   searchSessions,
 } from "./core.ts";
+import { gitActivity, previousWorkdayStart, sessionActivity, STANDUP_PROMPT } from "./standup.ts";
+
+const STANDUP_MODEL = ["baseten", "deepseek-v4-1-flash"] as const;
+const STANDUP_TIMEOUT_MS = 180_000;
+const reposRoot = () => join(homedir(), "dd");
 
 const DEFAULT_WINDOW = "60d";
 const QUOTED_HISTORY_NOTE =
@@ -194,6 +201,55 @@ export default function (pi: ExtensionAPI) {
         maxLines: DEFAULT_MAX_LINES - PAGE_RESERVE_LINES,
       });
       return quotedText(transcript);
+    },
+  });
+
+  pi.registerCommand("standup", {
+    description: "Summarize your git commits in ~/dd and Pi sessions since the previous workday (or [since], like 3d)",
+    handler: async (args, ctx) => {
+      const now = Date.now();
+      const since = args.trim() ? parseWhen(args.trim(), now) : previousWorkdayStart(new Date(now));
+      const model = ctx.modelRegistry.find(...STANDUP_MODEL) ?? ctx.model;
+      if (!model) throw new Error("No model available for /standup.");
+      const currentPath = ctx.sessionManager.getSessionFile();
+
+      const summarize = async (signal: AbortSignal) => {
+        const files = (await listSessionFiles(sessionsRoot(), { since })).filter((file) => file.path !== currentPath);
+        const [commits, sessions] = await Promise.all([
+          gitActivity(reposRoot(), since, signal),
+          sessionActivity(files, since, signal),
+        ]);
+        if (commits.length === 0 && sessions.length === 0) return "No commits or sessions in this window.";
+        const activity = `<git-commits>\n${commits.join("\n\n")}\n</git-commits>\n\n<agent-sessions>\n${sessions.join("\n\n")}\n</agent-sessions>`;
+        const reply = await ctx.modelRegistry.complete(
+          model,
+          { systemPrompt: STANDUP_PROMPT, messages: [{ role: "user", content: activity, timestamp: Date.now() }] },
+          { signal, maxTokens: 4000 },
+        );
+        if (reply.stopReason === "error" || reply.stopReason === "aborted")
+          throw new Error(reply.errorMessage ?? `Summary ended with stopReason "${reply.stopReason}".`);
+        return reply.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+      };
+
+      const result =
+        ctx.mode === "tui"
+          ? await ctx.ui.custom<{ text: string } | { error: unknown } | null>((tui, theme, _keys, done) => {
+              const loader = new BorderedLoader(tui, theme, `Summarizing your activity with ${model.id}...`);
+              loader.onAbort = () => done(null);
+              summarize(AbortSignal.any([loader.signal, AbortSignal.timeout(STANDUP_TIMEOUT_MS)]))
+                .then((text) => done({ text }))
+                .catch((error: unknown) => done(loader.signal.aborted ? null : { error }));
+              return loader;
+            })
+          : { text: await summarize(AbortSignal.timeout(STANDUP_TIMEOUT_MS)) };
+      if (result === null) return;
+      if ("error" in result) throw result.error;
+
+      const day = new Date(since).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
+      const content = `# Standup since ${day}\n\n${result.text}`;
+      // Print mode shows no custom messages, so `pi -p /standup` writes the summary to stdout.
+      if (ctx.mode === "print") process.stdout.write(`${content}\n`);
+      else pi.sendMessage({ customType: "standup", content, display: true });
     },
   });
 
