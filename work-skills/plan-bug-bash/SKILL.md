@@ -11,7 +11,7 @@ Drives an epic to a bug bash plan: the **bug bash** is the meeting where testers
 
 On invocation, glob for `BUG-BASH.md`; if it exists, summarize it and ask whether to resume iterating or start fresh.
 
-Load the `acli` skill before any Jira or Confluence call. `grill-me` is required for Phases 1–2 — if missing, install: `npx -y skills@latest add https://github.com/mattpocock/skills -g -y -a claude-code -s grill-me`.
+`grill-me` is required for Phases 1–2 — if missing, install: `npx -y skills@latest add https://github.com/mattpocock/skills -g -y -a claude-code -s grill-me`.
 
 ## Phase 1 — Context (what shipped)
 

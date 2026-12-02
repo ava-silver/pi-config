@@ -29,8 +29,6 @@ Note: self-eval is a regular reflection process -- not tied to promotion cycles.
 
 ## Step 2: Gather raw materials (last 6 months)
 
-Load `acli` before gathering Jira evidence.
-
 - **Jira**: use `acli` to find tickets completed or contributed to, larger initiatives, and cross-team work
 - **Google Calendar**: meetings organized/presented, demos, planning sessions, cross-team syncs
 - **Slack**: threads where you shared updates, gave technical guidance, or helped unblock others

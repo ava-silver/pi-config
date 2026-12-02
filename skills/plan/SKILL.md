@@ -5,7 +5,7 @@ description: 'Create a proportionate implementation plan for a code change. Use 
 
 # Plan
 
-Create a proportionate, self-contained code-change plan. Use dedicated skills instead for Jira-backed, project, bug-bash, and context-handoff planning.
+Create a proportionate, self-contained code-change plan. Use dedicated skills instead for project, bug-bash, and context-handoff planning.
 
 ## Guardrail
 

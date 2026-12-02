@@ -1,20 +1,9 @@
 # <Project Name> — Tickets
 
 > Template for `TICKETS.md`. One ticket per block, separated by `---`, each headed by its
-> `[[TN]]` token numbered from `1` (no real keys until upload). Each ticket must be self-contained — no bare references to
-> local files, milestone markers (e.g. `M1.1`), or `SCOPE.md`/`CONTEXT.md` sections.
-> Inline the relevant context directly; if an external doc (RFC, Confluence, Google Doc)
-> is genuinely needed, link to its hosted URL.
-
-## Titling tickets
-
-The h2 heading becomes the Jira summary. Make each one:
-
-- **Outcome over activity** -- name the result, not the effort. "Rate limiting in login endpoint", not "Investigate rate limiting" or "Work on auth".
-- **Self-contained** -- legible without the epic or sibling tickets. Spell out the subject; a reader scanning the backlog should know what it touches without opening it.
-- **Specific enough to disambiguate** -- the title alone must distinguish it from its siblings. If two tickets could share a title, both are too vague.
-- **One PR's worth** -- describe a single unit of work at the granularity of one merge, not a milestone ("Phase 2") or a sub-task ("fix typo in handler").
-- **Parallel phrasing across siblings** -- tickets under one epic share grammatical shape so the set reads as a coherent plan.
+> `[[TN]]` token numbered from `1` (no real keys until upload). The `work-tracking` skill
+> defines what each title and section must contain. Never reference local files,
+> milestone markers (e.g. `M1.1`), or `SCOPE.md`/`CONTEXT.md` sections.
 
 ## Cross-references
 
@@ -26,6 +15,7 @@ defines what every `[[T3]]` reference points at.
 
 - Keep pairing the token with the name (per the skill's naming rule): `[[T3]] (auth middleware)`.
   The token is the substitution target; the `(name)` stays put for readability.
+- Keep sibling titles in parallel grammatical shape so the set reads as a coherent plan.
 - After upload, replace each heading's token with its real key — `## [SVLS-1234] Title` —
   so re-runs don't double-create, then find/replace every remaining `[[T3]]` →
   `[SVLS-1234](https://<domain>/browse/SVLS-1234)`. One replace per ticket; the token's
@@ -37,18 +27,14 @@ defines what every `[[T3]]` reference points at.
 
 **Summary:** one-liner of the work (becomes the Jira title).
 
-**Context:** why this ticket exists and what problem it solves. Inline the relevant
-background directly — do not reference local files or milestone markers. If an external
-doc is needed, link to its hosted URL (e.g. Google Doc, Confluence). Self-contained
-enough that someone can pick it up cold without reading the RFC.
+**Context:** ...
 
-**Code links:** (optional) GitHub links to relevant packages, files, or specific lines. Omit if not applicable.
+**Code links:** (optional) ...
 
 **Acceptance criteria:**
-- [ ] concrete, checkable outcome
 - [ ] ...
 
-**Caveats / notes:** (optional) edge cases, gotchas, non-obvious decisions. Omit if there's nothing genuinely surprising — don't restate dependencies or context already captured above.
+**Caveats / notes:** (optional) ...
 
 ### Dependencies
 `[[T2]], [[T4]]` (or `none`; blocking only — omit soft/conceptual deps; these become Jira

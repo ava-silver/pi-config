@@ -57,6 +57,8 @@ Label heuristic findings as maintainability judgements, not hard violations. Exc
 
 Find missing or partial requirements, scope creep, incorrect implementations, logic errors, regressions, crashes, security problems, data loss, races, leaks, broken error handling, contract or compatibility breaks, and tests that miss plausible failures. Quote the relevant requirement when available.
 
+A ticket is the spec, but not every acceptance criterion belongs in one PR. Don't flag criteria the diff can't contain, such as monitors, dashboards, rollout, or follow-up PRs. Don't flag behavior as scope creep or speculative only because the ticket omits it; establish intent from the diff, surrounding code, tests, and user direction, and ask when it remains unclear.
+
 ## Output
 
 Before writing output, reread each finding. Drop it or rephrase it as a question if its status lacks concrete evidence.

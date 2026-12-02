@@ -9,7 +9,7 @@ allowed-tools: Read, Write, Bash, Glob, Grep, Skill
 
 Drives a project from research/RFC context to fleshed-out Jira tickets under an epic. Produces three artifacts in the **current working directory**: `CONTEXT.md`, `SCOPE.md`, `TICKETS.md`. Each phase produces a durable artifact, so **planning can resume from any phase** — on invocation, glob for these files and, if any exist, summarize them and ask whether to resume from the furthest-along phase or start fresh.
 
-Load the `acli` skill before any Jira or Confluence call.
+Load the `work-tracking` skill before any Jira or Confluence call.
 
 ## Phase 0 — Inputs (fail fast)
 
@@ -45,7 +45,7 @@ Then **soft-nudge** sharing with stakeholders/PMs/EMs (it's easier to catch scop
 
 ## Phase 3 — Planning → `TICKETS.md`
 
-**North star:** every ticket should be ready to develop on — no open questions, no unclear or ambiguous parts. If a ticket still has unknowns, resolve them with the user (or capture an explicit spike) before considering it done.
+**North star:** every ticket meets the bar in the `work-tracking` skill. If a ticket still has unknowns, resolve them with the user (or capture an explicit spike) before considering it done.
 
 **Always name, never just number:** whenever you refer to a ticket or milestone in chat (here and in Phase 2), lead with its short name, not a bare number (e.g. "the auth middleware ticket", "the rollout milestone"). Bare numbers are easy to confuse. **Inside `TICKETS.md`**, every cross-reference to another ticket — prose and `### Dependencies` alike — uses the `[[TN]]` token (e.g. `[[T3]] (auth middleware)`), per `TICKETS-FORMAT.md`. This is what makes the Phase 4 key-substitution a clean find/replace.
 
@@ -65,11 +65,11 @@ mq '.h2' TICKETS.md                                    # ordered list of tickets
 mq '.p' TICKETS.md | grep -A1 "^Dependencies$"        # all dep values, paired with ticket order
 ```
 
-- Create every ticket under the **epic from Phase 0**, defaulting to issue type **Task** per the `acli` skill; override per-ticket only if explicitly flagged as a Bug/Story. Everything except dependencies maps into the description; the Summary becomes the Jira title.
+- Create every ticket under the **epic from Phase 0**, defaulting to issue type **Task** per the `work-tracking` skill; override per-ticket only if explicitly flagged as a Bug/Story. Everything except dependencies maps into the description; the Summary becomes the Jira title.
 - Create the tickets in sequential order, so that the epic order matches `TICKETS.md`.
 - **Do not** put dependencies in the description. After all tickets exist, create Jira issue links of type **"Blocks"** (ticket B "is blocked by" A). The `### Dependencies` token list (`[[T2]], [[T4]]`) gives B's blockers directly. Print the full planned link list for confirmation before creating any links.
 - Write the **real keys back into `TICKETS.md`**:
   1. Annotate each `## N.` heading with its key — `## 3. [SVLS-1234] Title` — so re-runs don't double-create. This is the lookup table.
-  2. For each ticket, find/replace every `[[TN]]` token across the file with `[SVLS-XXXX](https://<domain>/browse/SVLS-XXXX)` (use the Jira domain from the `acli` skill). One replace per ticket; the token's rigid shape makes it safe.
+  2. For each ticket, find/replace every `[[TN]]` token across the file with `[SVLS-XXXX](https://<domain>/browse/SVLS-XXXX)` (use the Jira domain from the `work-tracking` skill). One replace per ticket; the token's rigid shape makes it safe.
   3. Verify no token survived: `rg '\[\[T\d+\]\]' TICKETS.md` must return nothing. A leftover token means a reference never got linked.
 - **Sync resolved bodies back to Jira.** A ticket created before its forward-referenced tickets exist was uploaded with raw `[[TN]]` tokens still in its description. Those are *inline prose* references (Dependencies-section tokens never go in the description — they become Blocks links). For every ticket whose body contained an inline `[[TN]]`, re-push the resolved description with `acli jira workitem edit` so the live Jira body matches `TICKETS.md`, not the unresolved token text.
