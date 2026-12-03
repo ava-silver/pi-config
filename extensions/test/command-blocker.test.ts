@@ -122,7 +122,7 @@ function createExtensionHandler(): (
   return handler;
 }
 
-test("extension blocks bazel via bash tool", async () => {
+test("extension allows bazel via bash tool", async () => {
   const handler = createExtensionHandler();
   const result = await handler(
     {
@@ -133,8 +133,7 @@ test("extension blocks bazel via bash tool", async () => {
     } as ToolCallEvent,
     ctx,
   );
-  assert.equal(result?.block, true);
-  assert.ok(typeof result?.reason === "string" && /bazel/i.test(result.reason));
+  assert.equal(result, undefined);
 });
 
 test("extension allows go build via bash tool", async () => {
@@ -146,7 +145,7 @@ test("extension allows go build via bash tool", async () => {
   assert.equal(result, undefined);
 });
 
-test("extension blocks bazel via background_shell_run", async () => {
+test("extension allows bzl via background_shell_run", async () => {
   const handler = createExtensionHandler();
   const result = await handler(
     {
@@ -157,7 +156,7 @@ test("extension blocks bazel via background_shell_run", async () => {
     } as ToolCallEvent,
     ctx,
   );
-  assert.equal(result?.block, true);
+  assert.equal(result, undefined);
 });
 
 test("extension allows gh api merge", async () => {

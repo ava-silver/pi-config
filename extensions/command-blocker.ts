@@ -154,13 +154,7 @@ export interface BlockRule {
   check?: (command: string, ctx: ExtensionContext) => string | undefined | null | Promise<string | undefined | null>;
 }
 
-const rules: BlockRule[] = [
-  {
-    commands: ["bzl", "bazel"],
-    reason:
-      "Bazel/bzl builds are extremely slow and should only run in CI. Use `go` commands (go build, go test, go vet) for local builds and tests instead.",
-  },
-];
+const rules: BlockRule[] = [];
 
 /** Find the first matching block rule for a command string. */
 export async function findBlockedCommand(
