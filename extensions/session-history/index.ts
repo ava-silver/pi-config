@@ -28,7 +28,7 @@ import {
 } from "./core.ts";
 import { gitActivity, previousWorkdayStart, sessionActivity, STANDUP_PROMPT } from "./standup.ts";
 
-const STANDUP_MODEL = ["baseten", "deepseek-v4-1-flash"] as const;
+const STANDUP_MODEL = ["baseten", "deepseek-v4-1-flash-1017"] as const;
 const STANDUP_TIMEOUT_MS = 180_000;
 const reposRoot = () => join(homedir(), "dd");
 
