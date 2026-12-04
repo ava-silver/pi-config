@@ -1,6 +1,6 @@
 /**
- * hc backend through a real manager runtime. A fake `hc` records calls and,
- * on `run`, starts a scripted child that speaks the channel protocol.
+ * Terminal backend through a real manager runtime. A fake terminal host records
+ * calls and, on `start`, starts a scripted child that speaks the channel protocol.
  */
 
 import assert from "node:assert/strict";
@@ -9,15 +9,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { ManagedRuntime } from "effect";
-import { type HcRunner, hcHost, makeHcBackend } from "./src/backends/hc.ts";
-import { makeTerminalBackend } from "./src/backends/terminal.ts";
+import { makeTerminalBackend, type TerminalHost } from "./src/backends/terminal.ts";
 import { appendLine, CHANNEL_ENV, channelPaths, isParentCommand, tailJsonl } from "./src/channel.ts";
 import type { SpawnTask, SubagentEvent } from "./src/domain.ts";
 import { makeSubagentManagerLayer, SubagentManager, type SubagentManagerShape } from "./src/manager.ts";
 import { runTool } from "./src/runtime.ts";
 
-interface FakeHc {
-  readonly hc: HcRunner;
+interface FakeHost {
+  readonly host: TerminalHost;
   readonly calls: string[][];
   /** Make every terminal report as finished, as if its pi exited. */
   exitAll(): void;
@@ -50,25 +49,25 @@ function startChild(dir: string, sessionFile: string) {
   });
 }
 
-function fakeHc(): FakeHc {
+function fakeHost(): FakeHost {
   const calls: string[][] = [];
   const children: Array<() => void> = [];
   let live = true;
   let terminals = 0;
-  const hc: HcRunner = async (args) => {
-    calls.push([...args]);
-    if (args[0] === "run") {
-      const env = args.find((arg) => arg.startsWith(`${CHANNEL_ENV}=`));
-      assert.ok(env, "the child gets its channel");
+  const host: TerminalHost = {
+    start: async ({ env, command }) => {
+      calls.push(["start", ...command]);
+      const dir = env[CHANNEL_ENV];
+      assert.ok(dir, "the child gets its channel");
       live = true;
-      children.push(startChild(env.slice(CHANNEL_ENV.length + 1), "/tmp/child-session.jsonl"));
-      return JSON.stringify({ address: `t${++terminals}` });
-    }
-    if (args[0] === "get") return JSON.stringify({ state: live ? "live" : "finished" });
-    return "{}";
+      children.push(startChild(dir, "/tmp/child-session.jsonl"));
+      return `t${++terminals}`;
+    },
+    isLive: async () => live,
+    stop: async (address) => void calls.push(["stop", address]),
   };
   return {
-    hc,
+    host,
     calls,
     exitAll: () => {
       live = false;
@@ -89,12 +88,12 @@ function task(prompt: string): SpawnTask {
 async function withManager(
   run: (
     manager: SubagentManagerShape,
-    fake: FakeHc,
+    fake: FakeHost,
     runtime: ManagedRuntime.ManagedRuntime<SubagentManager, never>,
   ) => Promise<void>,
 ) {
-  const fake = fakeHc();
-  const backend = makeHcBackend({ hc: fake.hc, piCommand: ["pi"] });
+  const fake = fakeHost();
+  const backend = makeTerminalBackend({ host: fake.host, piCommand: ["pi"] });
   const runtime = ManagedRuntime.make(makeSubagentManagerLayer(backend.spawn, backend.resume));
   try {
     await run(await runtime.runPromise(SubagentManager), fake, runtime);
@@ -104,9 +103,9 @@ async function withManager(
   }
 }
 
-test("an hc subagent runs its prompt in a new terminal and is removed with the parent", async () => {
-  const fake = fakeHc();
-  const backend = makeHcBackend({ hc: fake.hc, piCommand: ["pi"] });
+test("a terminal subagent runs its prompt in a new terminal and is removed with the parent", async () => {
+  const fake = fakeHost();
+  const backend = makeTerminalBackend({ host: fake.host, piCommand: ["pi"] });
   const runtime = ManagedRuntime.make(makeSubagentManagerLayer(backend.spawn, backend.resume));
   const manager = await runtime.runPromise(SubagentManager);
   const snap = await runTool(runtime, manager.spawn(task("Say hello")));
@@ -120,11 +119,8 @@ test("an hc subagent runs its prompt in a new terminal and is removed with the p
   await runtime.dispose();
   fake.stop();
   assert.deepEqual(
-    fake.calls.filter(([command]) => command === "kill" || command === "rm"),
-    [
-      ["kill", "t1"],
-      ["rm", "t1"],
-    ],
+    fake.calls.filter(([command]) => command === "stop"),
+    [["stop", "t1"]],
   );
 });
 
@@ -141,7 +137,7 @@ test("ask_parent questions reach the parent and answers reach the child", async 
   });
 });
 
-test("messaging an hc subagent whose pi exited starts it again on its session file", async () => {
+test("messaging a terminal subagent whose pi exited starts it again on its session file", async () => {
   await withManager(async (manager, fake, runtime) => {
     const snap = await runTool(runtime, manager.spawn(task("first")));
     await runTool(runtime, manager.waitFor([snap.id]));
@@ -150,7 +146,7 @@ test("messaging an hc subagent whose pi exited starts it again on its session fi
     await runTool(runtime, manager.message(snap.id, "second"));
     await runTool(runtime, manager.waitFor([snap.id]));
     assert.equal(manager.view.get(snap.id)?.finalText, "echo: second");
-    const runs = fake.calls.filter(([command]) => command === "run");
+    const runs = fake.calls.filter(([command]) => command === "start");
     assert.equal(runs.length, 2);
     assert.ok(runs[1]?.join(" ").includes("--session /tmp/child-session.jsonl"));
   });
@@ -164,17 +160,17 @@ test("a subagent whose terminal closes mid-run continues in a new terminal on it
 
     await runTool(runtime, manager.waitFor([snap.id]));
     assert.match(manager.view.get(snap.id)?.finalText ?? "", /^echo: .*Continue where you left off/);
-    const runs = fake.calls.filter(([command]) => command === "run");
+    const runs = fake.calls.filter(([command]) => command === "start");
     assert.equal(runs.length, 2);
     assert.ok(runs[1]?.join(" ").includes("--session /tmp/child-session.jsonl"));
   });
 });
 
 test("opening a subagent whose pi exited starts it again before showing its terminal", async () => {
-  const fake = fakeHc();
+  const fake = fakeHost();
   const opened: string[] = [];
   const backend = makeTerminalBackend({
-    host: { ...hcHost(fake.hc), open: async (address) => void opened.push(address) },
+    host: { ...fake.host, open: async (address) => void opened.push(address) },
     piCommand: ["pi"],
   });
   const runtime = ManagedRuntime.make(makeSubagentManagerLayer(backend.spawn, backend.resume));
@@ -193,7 +189,7 @@ test("opening a subagent whose pi exited starts it again before showing its term
   }
 });
 
-test("compacting a live hc subagent uses its terminal and does not start a run", async () => {
+test("compacting a live terminal subagent uses its terminal and does not start a run", async () => {
   await withManager(async (manager, fake, runtime) => {
     const snap = await runTool(runtime, manager.spawn(task("first")));
     await runTool(runtime, manager.waitFor([snap.id]));
@@ -201,11 +197,11 @@ test("compacting a live hc subagent uses its terminal and does not start a run",
     const [result] = await runTool(runtime, manager.compact([snap.id], "Keep the widget plan"));
     assert.equal(result?.tokensBefore, 80_000);
     assert.equal(manager.view.get(snap.id)?.status, "done");
-    assert.equal(fake.calls.filter(([command]) => command === "run").length, 1);
+    assert.equal(fake.calls.filter(([command]) => command === "start").length, 1);
   });
 });
 
-test("compacting an hc subagent whose pi exited starts it on its session file", async () => {
+test("compacting a terminal subagent whose pi exited starts it on its session file", async () => {
   await withManager(async (manager, fake, runtime) => {
     const snap = await runTool(runtime, manager.spawn(task("first")));
     await runTool(runtime, manager.waitFor([snap.id]));
@@ -214,14 +210,14 @@ test("compacting an hc subagent whose pi exited starts it on its session file", 
     const [result] = await runTool(runtime, manager.compact([snap.id]));
     assert.equal(result?.estimatedTokensAfter, 8_000);
     assert.equal(manager.view.get(snap.id)?.status, "done");
-    const runs = fake.calls.filter(([command]) => command === "run");
+    const runs = fake.calls.filter(([command]) => command === "start");
     assert.equal(runs.length, 2);
     assert.ok(runs[1]?.join(" ").includes("--session /tmp/child-session.jsonl"));
   });
 });
 
-test("restored hc subagents replay their session file without starting a terminal", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hc-restore-"));
+test("restored terminal subagents replay their session file without starting a terminal", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "terminal-restore-"));
   const sessionFile = path.join(dir, "session.jsonl");
   const header = { type: "session", version: 3, id: "s1", timestamp: new Date().toISOString(), cwd: process.cwd() };
   const message = (id: string, parentId: string | null, body: Record<string, unknown>) => ({
@@ -282,7 +278,7 @@ test("restored hc subagents replay their session file without starting a termina
       );
       assert.equal(restored?.cost, 0.5);
       assert.deepEqual(restored?.usage, { tokens: 12_000, contextWindow: 1_000_000 });
-      assert.equal(fake.calls.filter(([command]) => command === "run").length, 0);
+      assert.equal(fake.calls.filter(([command]) => command === "start").length, 0);
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

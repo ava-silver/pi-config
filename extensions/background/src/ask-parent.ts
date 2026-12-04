@@ -1,7 +1,7 @@
 /**
  * The child's ask_parent tool: emits QuestionAsked and blocks until the
  * parent answers through `answer()`, the call is aborted, or the session
- * closes. Shared by the in-process backend and the hc child reporter.
+ * closes. Shared by the in-process backend and the terminal child reporter.
  */
 
 import { defineTool } from "@earendil-works/pi-coding-agent";

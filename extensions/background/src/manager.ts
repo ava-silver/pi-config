@@ -26,7 +26,6 @@ import type {
   SubagentStatus,
   TranscriptItem,
 } from "./domain.ts";
-import { execHc, makeHcBackend } from "./backends/hc.ts";
 import { execRex, rexHost } from "./backends/rex.ts";
 import { resumePiSession, spawnPiSession } from "./backends/pi.ts";
 import { makeTerminalBackend } from "./backends/terminal.ts";
@@ -845,9 +844,6 @@ export function makeSubagentManagerLayer(
 }
 
 export const SubagentManagerLive = makeSubagentManagerLayer(spawnPiSession, resumePiSession);
-
-const hcBackend = makeHcBackend({ hc: execHc, piCommand: [process.execPath] });
-export const SubagentManagerHc = makeSubagentManagerLayer(hcBackend.spawn, hcBackend.resume);
 
 const rexBackend = makeTerminalBackend({
   host: rexHost(execRex, process.env.REX_SESSION ?? ""),

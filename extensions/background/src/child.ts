@@ -1,5 +1,5 @@
 /**
- * Child side of the hc backend. A pi started by the parent with
+ * Child side of the terminal backend. A pi started by the parent with
  * `PI_SUBAGENT_CHANNEL` reports its activity to the channel's events file
  * and takes the parent's messages, answers, and interrupts from its inbox.
  * It gets ask_parent instead of the subagent tools.
@@ -37,7 +37,7 @@ const CHILD_GUIDELINES = [
 ];
 
 /**
- * The channel this process reports to, if it is an hc subagent. The variable
+ * The channel this process reports to, if it is a terminal subagent. The variable
  * is removed from the environment so programs the child runs (such as
  * another pi) do not report to the parent; the value survives /reload.
  */

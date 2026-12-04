@@ -1,6 +1,6 @@
 /**
  * Translation from pi agent events and messages to normalized SubagentEvents.
- * Shared by the in-process backend and the child reporter of the hc backend,
+ * Shared by the in-process backend and the child reporter of the terminal backend,
  * which see the same event shapes (AgentSessionEvent and extension events).
  */
 

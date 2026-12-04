@@ -1,6 +1,6 @@
 /**
  * Terminal backend: each subagent is an interactive pi in its own terminal,
- * hosted by herdr-core (./hc.ts) or Rex (./rex.ts). The child reports over
+ * hosted by Rex (./rex.ts). The child reports over
  * a file channel (see ../channel.ts and ../child.ts); the host only starts,
  * checks, and stops the terminal.
  *

@@ -1,8 +1,7 @@
 /**
  * Subagents -- spawn background pi subagents, each with its own context
  * window: a headless in-process agent session, or, when this pi runs in a
- * herdr-core or Rex terminal, an interactive pi in its own terminal
- * (src/backends/terminal.ts).
+ * Rex terminal, an interactive pi in its own terminal (src/backends/terminal.ts).
  *
  * Tools (for the parent LLM):
  * - subagent_spawn: start work in the background and return an id immediately
