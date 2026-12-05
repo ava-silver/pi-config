@@ -2,7 +2,8 @@
 export const ASK_USER_PARAMETER_DESCRIPTIONS = {
   optionLabel: "Short display label for this option",
   optionDescription: "Optional one-line description shown below the label",
-  question: "The question to ask the user",
+  question:
+    "The question to ask the user. Include enough context for the user to pick an option, unless the preceding text already provides it.",
   options:
     "Between 2 and 5 answer options. A free-form 'write my own answer' option is always appended automatically - never include one yourself.",
 };
@@ -18,6 +19,7 @@ export const ASK_USER_PROMPT_SNIPPET = "Ask the user a multiple-choice question 
 export const ASK_USER_PROMPT_GUIDELINES = [
   "When asking the user a question whose likely answers can be enumerated, use the ask_user tool instead of asking in plain text.",
   "Ask one question per ask_user call; ask follow-up questions in subsequent calls.",
+  "Before calling ask_user, ensure the user has enough information to pick an option, either in your preceding text or in the question itself. The user cannot see your thinking, so state any findings, trade-offs, and recommendation explicitly.",
 ];
 
 /** Builds the behavioral tool-result message returned to the parent model for an ask_user outcome. */
