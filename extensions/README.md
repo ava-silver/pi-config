@@ -27,6 +27,7 @@
 | `skill-anywhere.ts` | Enables skill autocomplete and invocation anywhere in a prompt. |
 | `slack-mcp/` | Searches Slack, reads channels, threads, and files, and creates message drafts. |
 | `spend.ts` | Records session costs and shows spend graphs. |
+| `wait.ts` | `wait`: waits for a delay or polls a shell command until it exits 0 or its output matches a regex, without model turns. A steering message ends the wait early. The first long `sleep` in a bash call each session gets a tip pointing to it. |
 | `yeet.ts` | Stages, commits, and pushes repository changes through the git workflow. |
 
 `repository-context.ts` stores metadata in `~/.pi/agent/repository-context.json`. Edit a repository entry to correct its GitHub URL, visibility, or `ci` locations, then run `/reload`.
