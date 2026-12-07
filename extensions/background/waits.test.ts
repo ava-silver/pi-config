@@ -5,7 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 
-import waitExtension, { SLEEP_TIP, outputTail, sleepSeconds, summarize, waitFor, type CheckResult } from "../wait.ts";
+import { BackgroundHub } from "./src/hub.ts";
+import { SLEEP_TIP, outputTail, setupWaits, sleepSeconds, summarize, waitFor, type CheckResult } from "./waits.ts";
 
 const sequence = (results: CheckResult[]) => {
   let calls = 0;
@@ -88,11 +89,7 @@ test("sleepSeconds counts literal sleeps in polling commands", () => {
 });
 
 test("the first long bash sleep in a session gets the wait tip", async () => {
-  const handlers = new Map<string, (event: unknown) => unknown>();
-  waitExtension({
-    on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
-    registerTool: () => {},
-  } as unknown as ExtensionAPI);
+  const { handlers } = setup();
   const toolResult = (command: string) =>
     handlers.get("tool_result")?.({
       toolName: "bash",
@@ -110,7 +107,7 @@ test("the first long bash sleep in a session gets the wait tip", async () => {
 test("the check at the deadline gets a full run", async () => {
   const start = Date.now();
   const result = await waitFor({
-    check: async (signal) => {
+    check: async (signal: AbortSignal) => {
       await delay(10);
       return { code: Date.now() - start >= 25 && !signal.aborted ? 0 : 1, output: "" };
     },
@@ -121,27 +118,49 @@ test("the check at the deadline gets a full run", async () => {
   assert.equal(result.outcome, "met");
 });
 
-const registerWaitTool = () => {
+interface SentMessage {
+  message: { content: string; details: { outcome: string } };
+  options: { deliverAs: string; triggerTurn: boolean };
+}
+
+const setup = (options = { backgroundAvailable: true }) => {
   const handlers = new Map<string, (event: unknown) => unknown>();
-  let tool: ToolDefinition | undefined;
-  waitExtension({
-    on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
-    registerTool: (definition: ToolDefinition) => {
-      tool = definition;
-    },
-  } as unknown as ExtensionAPI);
-  assert.ok(tool);
-  const run = (command: string, signal?: AbortSignal) =>
-    tool!.execute("call", { command, timeout_seconds: 60 }, signal, undefined, {
+  const tools = new Map<string, ToolDefinition>();
+  const messages: SentMessage[] = [];
+  const hub = new BackgroundHub();
+  setupWaits(
+    {
+      on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
+      registerTool: (definition: ToolDefinition) => tools.set(definition.name, definition),
+      sendMessage: (message: SentMessage["message"], sendOptions: SentMessage["options"]) =>
+        messages.push({ message, options: sendOptions }),
+      events: { emit: () => {} },
+    } as unknown as ExtensionAPI,
+    hub,
+    options,
+  );
+  handlers.get("session_start")?.({});
+  const call = (name: string, params: Record<string, unknown>, ctx: { hasUI: boolean }, signal?: AbortSignal) =>
+    tools.get(name)!.execute("call", params, signal, undefined, {
       cwd: process.cwd(),
-    } as ExtensionToolContext);
-  return { run, steer: () => handlers.get("input")?.({ text: "hi", streamingBehavior: "steer" }) };
+      ...ctx,
+    } as unknown as ExtensionToolContext);
+  const run = (command: string, signal?: AbortSignal) =>
+    call("wait", { command, timeout_seconds: 60 }, { hasUI: false }, signal);
+  return {
+    handlers,
+    hub,
+    messages,
+    call,
+    run,
+    steer: () => handlers.get("input")?.({ text: "hi", streamingBehavior: "steer" }),
+  };
 };
 
 const isRunning = (pattern: string) => spawnSync("pgrep", ["-f", pattern]).status === 0;
 
 test("cancelling a wait kills the whole check process tree", async () => {
-  const { run } = registerWaitTool();
+  const { run } = setup();
   const cancel = new AbortController();
   setTimeout(() => cancel.abort(), 300);
   await assert.rejects(run("sleep 7391; echo done", cancel.signal));
@@ -150,7 +169,7 @@ test("cancelling a wait kills the whole check process tree", async () => {
 });
 
 test("a steering message ends a wait and kills the running check", async () => {
-  const { run, steer } = registerWaitTool();
+  const { run, steer } = setup();
   setTimeout(steer, 300);
   const result = await run("sleep 7392; echo done");
   assert.match(JSON.stringify(result.content), /a new user message arrived/);
@@ -164,4 +183,46 @@ test("check output keeps only a bounded tail", () => {
   const text = tail.text();
   assert.ok(text.length <= 11_000);
   assert.ok(text.endsWith("999\n"));
+});
+
+const text = (result: { content: Array<{ type: string; text?: string }> }) =>
+  result.content.map((part) => part.text ?? "").join("\n");
+
+test("an interactive wait returns at once, shows in the picker, and wakes the agent with its result", async () => {
+  const { call, hub, messages } = setup();
+  const started = await call(
+    "wait",
+    { command: "sleep 0.3; echo ready", interval_seconds: 5, title: "server" },
+    { hasUI: true },
+  );
+  assert.match(text(started), /Started wait w-1 "server"/);
+  assert.equal(hub.hasAnyItems(), true);
+  assert.equal(messages.length, 0);
+
+  while (messages.length === 0) await delay(20);
+  assert.match(messages[0]!.message.content, /Condition met[\s\S]*ready/);
+  assert.deepEqual(messages[0]!.options, { deliverAs: "followUp", triggerTurn: true });
+  assert.equal(hub.hasAnyItems(), false);
+});
+
+test("wait_cancel stops a background wait without delivering a result", async () => {
+  const { call, messages } = setup();
+  await call("wait", { command: "sleep 7393; echo done" }, { hasUI: true });
+  await delay(200);
+  assert.match(text(await call("wait_cancel", { ids: ["w-1"] }, { hasUI: true })), /Cancelled w-1/);
+  await delay(200);
+  assert.equal(isRunning("sleep 7393"), false);
+  assert.equal(messages.length, 0);
+});
+
+test("background false and terminal subagents block until the result", async () => {
+  for (const [options, params] of [
+    [{ backgroundAvailable: true }, { background: false }],
+    [{ backgroundAvailable: false }, {}],
+  ] as const) {
+    const { call, messages } = setup(options);
+    const result = await call("wait", { command: "echo ready", ...params }, { hasUI: true });
+    assert.match(text(result), /Condition met[\s\S]*ready/);
+    assert.equal(messages.length, 0);
+  }
 });

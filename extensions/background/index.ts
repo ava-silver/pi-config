@@ -4,6 +4,7 @@ import { BackgroundHub } from "./src/hub.ts";
 import { setupSubagentChild, subagentChannel } from "./src/child.ts";
 import { setupSubagents } from "./subagents.ts";
 import { setupShells } from "./shells.ts";
+import { setupWaits } from "./waits.ts";
 
 export default function (pi: ExtensionAPI) {
   const background = new BackgroundHub();
@@ -11,6 +12,7 @@ export default function (pi: ExtensionAPI) {
   if (channel) setupSubagentChild(pi, channel);
   else setupSubagents(pi, background);
   setupShells(pi, background);
+  setupWaits(pi, background, { backgroundAvailable: !channel });
 
   pi.registerCommand("background", {
     description: "List and inspect background tasks",
