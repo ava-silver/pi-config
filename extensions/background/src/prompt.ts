@@ -30,7 +30,7 @@ export function buildSubagentSpawnToolDescription(modelOptions: readonly ScopedM
     ? "Children cannot orchestrate more agents and cannot see this conversation."
     : "Children cannot orchestrate more agents or ask the user directly, and cannot see this conversation.";
   return (
-    `Spawn a background subagent: ${kind}. Spawning starts work in the background and returns an id immediately. You can message, inspect, wait for, or cancel the subagent. Its result is delivered automatically when it settles. ${limits} Costly to start; prefer doing small or context-dependent work yourself. Give the child enough context to start; it can ask you through ask_parent for clarification, decisions, or missing context that could improve the result. Max 16 subagents can run at once.` +
+    `Spawn a background subagent: ${kind}. Spawning starts work in the background and returns an id immediately. You can message the subagent, and wait for, inspect, or cancel it with the wait and background_tasks tools. Its result is delivered automatically when it settles. ${limits} Costly to start; prefer doing small or context-dependent work yourself. Give the child enough context to start; it can ask you through ask_parent for clarification, decisions, or missing context that could improve the result. Max 16 subagents can run at once.` +
     scopedModels
   );
 }
@@ -43,7 +43,7 @@ export const SUBAGENT_SPAWN_PROMPT_SNIPPET =
 export const SUBAGENT_SPAWN_PROMPT_GUIDELINES = [
   "Spawning a subagent costs a full context spin-up, so do small or tightly coupled tasks yourself. Delegate only when the work is independent of your context and you need parallel work, a smaller context for yourself, or an independent second opinion. Validate returned work before relying on it.",
   "Use subagent_spawn to delegate tasks that can run in the background. Give the child enough context to start, and invite it to ask_parent for clarification, decisions, or missing context that could improve the result.",
-  "After subagent_spawn, keep working; results arrive automatically. Use subagent_message, subagent_list, subagent_wait, subagent_cancel, subagent_compact, or subagent_remove whenever needed; call subagent_wait when you cannot proceed without the result.",
+  "After subagent_spawn, keep working; results arrive automatically. Use subagent_message, and background_tasks to list, cancel, compact, or remove subagents, whenever needed; call wait with ids when you cannot proceed without the result.",
   "Use subagent_message to steer a subagent or answer its pending question. Use ask_user first only when the answer requires the user's input.",
 ];
 
@@ -64,48 +64,9 @@ export function buildSubagentSpawnResult(options: { id: string; title: string; m
   return (
     `Spawned subagent ${options.id} "${options.title}" (${options.modelLabel}, ${options.cwd}).\n` +
     `It runs in the background. Its result will be delivered to you when it finishes, ` +
-    `or use subagent_wait(ids: ["${options.id}"]) to block for it, subagent_cancel to stop it, subagent_list to see status.`
+    `or use wait(ids: ["${options.id}"]) to block for it, background_tasks to list or cancel it.`
   );
 }
-
-/** Describes explicit blocking collection of one or more subagent results. */
-export const SUBAGENT_WAIT_TOOL_DESCRIPTION =
-  "Block until all listed subagents settle or ask a parent question. Returns the interrupting question or final output for each child. Cancelling this wait leaves children running. Prefer automatic delivery; use this only when you need a result before continuing.";
-
-/** Model-facing schema description for the subagent ids to await. */
-export const SUBAGENT_WAIT_PARAMETER_DESCRIPTIONS = {
-  ids: 'Subagent ids to wait for, e.g. ["sa-1", "sa-2"]',
-};
-
-/** Describes aborting running subagents while retaining their partial transcripts. */
-export const SUBAGENT_CANCEL_TOOL_DESCRIPTION =
-  "Cancel one or more running subagents. This aborts their active work but preserves their partial session transcripts on disk.";
-
-/** Model-facing schema description for the subagent ids to cancel. */
-export const SUBAGENT_CANCEL_PARAMETER_DESCRIPTIONS = {
-  ids: 'Subagent ids to cancel, e.g. ["sa-1", "sa-2"]',
-};
-
-/** Describes listing all tracked running and settled subagents. */
-export const SUBAGENT_LIST_TOOL_DESCRIPTION =
-  "List all subagents (running and finished) with status, current activity, errors, and pending questions. Does not return output; results arrive automatically or via subagent_wait.";
-
-/** Describes summarizing idle subagents' context so a later reactivation re-reads less. */
-export const SUBAGENT_COMPACT_TOOL_DESCRIPTION =
-  "Compact the context of one or more idle subagents: each summarizes its conversation so far, keeps recent turns, and stays resumable with subagent_message. A later message then re-reads a much smaller context, which matters once the prompt cache has expired. Use it when a finished subagent may be resumed later (for example, at the end of a work session), or when the user asks. Running subagents are refused; wait for them or cancel them first. Each compaction costs at least one model call.";
-
-export const SUBAGENT_COMPACT_PARAMETER_DESCRIPTIONS = {
-  ids: 'Subagent ids to compact, e.g. ["sa-1", "sa-2"]',
-  instructions: "Optional focus for the summary, such as what the subagent will be asked to do next",
-};
-
-/** Describes untracking idle subagents so they leave listings and session restore. */
-export const SUBAGENT_REMOVE_TOOL_DESCRIPTION =
-  "Stop tracking one or more idle subagents you no longer need. Removal closes each one's session (and its terminal, when it has one), drops it from subagent_list, and keeps it from being restored when this session resumes. Its session file stays on disk. Removed subagents cannot be messaged again. Running subagents and those waiting for an answer are refused; wait for them or cancel them first.";
-
-export const SUBAGENT_REMOVE_PARAMETER_DESCRIPTIONS = {
-  ids: 'Subagent ids to remove, e.g. ["sa-1", "sa-2"]',
-};
 
 export const SUBAGENT_MESSAGE_TOOL_DESCRIPTION =
   "Send a message to a subagent. If it has a pending question, the message answers it. Otherwise, it steers the current run or reactivates a settled child into a new run. Reactivation keeps the child's on-disk transcript while it remains tracked (up to 64 children per parent session).";
@@ -137,3 +98,14 @@ export function buildSubagentResultMessage(options: {
   text += `\n\n${options.output}`;
   return text;
 }
+
+/** Describes the single tool that lists and manages every kind of background task. */
+export const BACKGROUND_TASKS_TOOL_DESCRIPTION =
+  'List and manage background tasks: subagents (sa-N), background shells (tr-N), and waits (w-N). Actions: "list" shows tasks with status (subagents also show current activity, errors, and pending questions) but no output; results arrive automatically or via wait. "cancel" stops the tasks (a cancelled subagent keeps its partial transcript on disk). "compact" (subagents only) summarizes idle subagents\' context, keeping recent turns, so a later subagent_message re-reads a much smaller context; use it when a finished subagent may be resumed later or the user asks; running subagents are refused, and each compaction costs at least one model call. "remove" (subagents only) stops tracking idle subagents: it closes their sessions (and terminals), drops them from the list, and keeps them from being restored when this session resumes; their session files stay on disk, and removed subagents cannot be messaged again; running subagents and those waiting for an answer are refused.';
+
+export const BACKGROUND_TASKS_PARAMETER_DESCRIPTIONS = {
+  action: 'One of "list", "cancel", "compact", "remove".',
+  ids: 'Task IDs, e.g. ["sa-1", "tr-2", "w-3"]. Required except for "list".',
+  instructions:
+    'Only for "compact": optional focus for the summary, such as what the subagent will be asked to do next.',
+};

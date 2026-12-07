@@ -6,6 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 import { BackgroundHub } from "./src/hub.ts";
+import { BackgroundTasks } from "./src/tasks.ts";
+import { setupTasks } from "./tasks.ts";
 import { SLEEP_TIP, outputTail, setupWaits, sleepSeconds, summarize, waitFor, type CheckResult } from "./waits.ts";
 
 const sequence = (results: CheckResult[]) => {
@@ -128,17 +130,16 @@ const setup = (options = { backgroundAvailable: true }) => {
   const tools = new Map<string, ToolDefinition>();
   const messages: SentMessage[] = [];
   const hub = new BackgroundHub();
-  setupWaits(
-    {
-      on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
-      registerTool: (definition: ToolDefinition) => tools.set(definition.name, definition),
-      sendMessage: (message: SentMessage["message"], sendOptions: SentMessage["options"]) =>
-        messages.push({ message, options: sendOptions }),
-      events: { emit: () => {} },
-    } as unknown as ExtensionAPI,
-    hub,
-    options,
-  );
+  const tasks = new BackgroundTasks();
+  const pi = {
+    on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
+    registerTool: (definition: ToolDefinition) => tools.set(definition.name, definition),
+    sendMessage: (message: SentMessage["message"], sendOptions: SentMessage["options"]) =>
+      messages.push({ message, options: sendOptions }),
+    events: { emit: () => {} },
+  } as unknown as ExtensionAPI;
+  setupWaits(pi, hub, tasks, options);
+  setupTasks(pi, tasks);
   handlers.get("session_start")?.({});
   const call = (name: string, params: Record<string, unknown>, ctx: { hasUI: boolean }, signal?: AbortSignal) =>
     tools.get(name)!.execute("call", params, signal, undefined, {
@@ -192,7 +193,7 @@ test("an interactive wait returns at once, shows in the picker, and wakes the ag
   const { call, hub, messages } = setup();
   const started = await call(
     "wait",
-    { command: "sleep 0.3; echo ready", interval_seconds: 5, title: "server" },
+    { command: "sleep 0.3; echo ready", interval_seconds: 5, title: "server", blocking: false },
     { hasUI: true },
   );
   assert.match(text(started), /Started wait w-1 "server"/);
@@ -205,24 +206,54 @@ test("an interactive wait returns at once, shows in the picker, and wakes the ag
   assert.equal(hub.hasAnyItems(), false);
 });
 
-test("wait_cancel stops a background wait without delivering a result", async () => {
+test("cancelling a background wait stops it without delivering a result", async () => {
   const { call, messages } = setup();
-  await call("wait", { command: "sleep 7393; echo done" }, { hasUI: true });
+  await call("wait", { command: "sleep 7393; echo done", blocking: false }, { hasUI: true });
   await delay(200);
-  assert.match(text(await call("wait_cancel", { ids: ["w-1"] }, { hasUI: true })), /Cancelled w-1/);
+  assert.match(
+    text(await call("background_tasks", { action: "cancel", ids: ["w-1"] }, { hasUI: true })),
+    /Cancelled w-1/,
+  );
   await delay(200);
   assert.equal(isRunning("sleep 7393"), false);
   assert.equal(messages.length, 0);
 });
 
-test("background false and terminal subagents block until the result", async () => {
+test("waits block by default, and terminal subagents block even with blocking false", async () => {
   for (const [options, params] of [
-    [{ backgroundAvailable: true }, { background: false }],
-    [{ backgroundAvailable: false }, {}],
+    [{ backgroundAvailable: true }, {}],
+    [{ backgroundAvailable: false }, { blocking: false }],
   ] as const) {
     const { call, messages } = setup(options);
     const result = await call("wait", { command: "echo ready", ...params }, { hasUI: true });
     assert.match(text(result), /Condition met[\s\S]*ready/);
     assert.equal(messages.length, 0);
   }
+});
+
+test("until and interval_seconds need a command", async () => {
+  const { call } = setup();
+  for (const params of [{ until: "ready" }, { interval_seconds: 10 }, { ids: [], until: "ready" }]) {
+    await assert.rejects(call("wait", params, { hasUI: false }), /apply only with command[\s\S]*rg -q/);
+  }
+});
+
+test("without a timeout a delay lasts until a user message arrives", async () => {
+  const { call, steer } = setup();
+  setTimeout(steer, 200);
+  const result = await call("wait", {}, { hasUI: true });
+  assert.match(text(result), /Stopped waiting[\s\S]*a new user message arrived/);
+});
+
+test("without a timeout a command keeps polling until it succeeds", async () => {
+  const result = await waitFor({
+    check: sequence([
+      ...Array.from({ length: 20 }, () => ({ code: 1, output: "pending" })),
+      { code: 0, output: "ready" },
+    ]),
+    intervalMs: 1,
+    interrupt: never,
+  });
+  assert.equal(result.outcome, "met");
+  assert.equal(result.checks, 21);
 });

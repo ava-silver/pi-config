@@ -3,10 +3,10 @@
  *
  * Tools (for the parent LLM):
  * - background_shell_run: start a long-running command in the background; returns an id and the output log path (command, title, working_dir).
- * - background_shell_cancel: kill one or more background shells.
  *
- * The parent is never woken when a shell exits; it reads the log file to
- * check on it. `/background` opens the shared task picker.
+ * The parent is not woken when a shell exits on its own; it reads the log
+ * file, or uses `wait` with the shell id to be notified. Cancelling goes
+ * through `background_tasks`. `/background` opens the shared task picker.
  */
 
 import * as child_process from "node:child_process";
@@ -29,6 +29,7 @@ import { Type } from "typebox";
 import { registerTransientSegment } from "../shared/footer-segments.ts";
 import { killProcessTree } from "../shared/process-tree.ts";
 import type { BackgroundHub } from "./src/hub.ts";
+import { TASK_SECTION_SEPARATOR, untilAborted, type BackgroundTasks, type TaskKind } from "./src/tasks.ts";
 
 // --- Config ----------------------------------------------------------------
 
@@ -490,7 +491,7 @@ function registerShellTools(pi: ExtensionAPI, shells: ShellManager) {
     name: "background_shell_run",
     label: "Run Background Shell",
     description:
-      "Run a long-lived command in the background, such as a dev server. Returns immediately with a shell ID and the output log path; you are not notified when it exits. Read the log to check on it. Use the bash tool for any command whose result you need.",
+      "Run a long-lived command in the background, such as a dev server. Returns immediately with a shell ID and the output log path. You are not notified when it exits unless you use wait with its ID; otherwise read the log to check on it. Use the bash tool for any command whose result you need.",
     parameters: Type.Object({
       command: Type.String({ description: "Shell command to execute" }),
       title: Type.String({
@@ -542,48 +543,73 @@ function registerShellTools(pi: ExtensionAPI, shells: ShellManager) {
       };
     },
   });
-  pi.registerTool({
-    name: "background_shell_cancel",
-    label: "Cancel Background Shells",
-    description: "Kill one or more running background shells.",
-    parameters: Type.Object({
-      ids: Type.Array(Type.String(), {
-        description: 'Terminal IDs to cancel, e.g. ["tr-1", "tr-2"]',
-        maxItems: 64,
-      }),
-    }),
-    async execute(_id, params) {
-      const ids = [...new Set(params.ids)];
-      if (ids.length === 0) throw new Error("Provide at least one terminal id.");
-      const unknown = ids.filter((id) => !shells.terminals.has(id));
-      if (unknown.length > 0)
-        throw new Error(
-          `Unknown background shell id(s): ${unknown.join(", ")}. Known: ${[...shells.terminals.keys()].join(", ") || "none"}.`,
-        );
-      const lines: string[] = [];
-      const killed: Terminal[] = [];
-      for (const id of ids) {
-        const terminal = shells.terminals.get(id);
-        if (!terminal) continue;
-        if (shells.kill(terminal, false)) {
-          killed.push(terminal);
-          lines.push(
-            `Killed ${id} "${terminal.title}".${artifactNotice(terminal) ? ` ${artifactNotice(terminal)}` : ""}`,
-          );
-        } else lines.push(`${id} "${terminal.title}" was already ${terminal.status}.`);
-      }
-      await Promise.all(killed.map((terminal) => terminal.settled));
-      shells.refresh();
-      return {
-        content: [{ type: "text", text: truncateTerminalText(lines.join("\n")).text }],
-        details: { ids },
-      };
-    },
-  });
 }
 
-export function setupShells(pi: ExtensionAPI, background: BackgroundHub) {
+const SHELL_TAIL_MAX_BYTES = 8 * 1024;
+const SHELL_TAIL_MAX_LINES = 100;
+
+function describeExit(terminal: Terminal): string {
+  if (terminal.killRequested) return "was killed";
+  if (terminal.exitCode === undefined) return "failed to start";
+  return `exited ${terminal.exitCode}`;
+}
+
+/** Exit status, log path, and a bounded output tail for a settled shell. */
+function describeSettledShell(terminal: Terminal): string {
+  const tail = truncateTail(outputText(terminal).trimEnd(), {
+    maxBytes: SHELL_TAIL_MAX_BYTES,
+    maxLines: SHELL_TAIL_MAX_LINES,
+  });
+  return [
+    `## ${terminal.id} "${terminal.title}" ${describeExit(terminal)}`,
+    terminal.artifactPath ? `Output log: ${terminal.artifactPath}` : artifactNotice(terminal),
+    tail.content ? `${tail.truncated ? "Last output (truncated):\n" : "Output:\n"}${tail.content}` : "No output.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** The shell side of `wait` and `background_tasks`. */
+function shellTaskKind(shells: ShellManager): TaskKind {
+  return {
+    name: "shell",
+    has: (id) => shells.terminals.has(id),
+    list: () =>
+      [...shells.terminals.values()]
+        .filter((terminal) => terminal.status === "running")
+        .map(
+          (terminal) => `${terminal.id} [running] "${terminal.title}" (${elapsed(terminal)}, $ ${terminal.command})`,
+        ),
+    async cancel(ids) {
+      const terminals = ids.flatMap((id) => shells.terminals.get(id) ?? []);
+      const lines = terminals.map((terminal) =>
+        shells.kill(terminal, false)
+          ? `Killed ${terminal.id} "${terminal.title}".${artifactNotice(terminal) ? ` ${artifactNotice(terminal)}` : ""}`
+          : `${terminal.id} "${terminal.title}" was already ${terminal.status}.`,
+      );
+      await Promise.all(terminals.map((terminal) => terminal.settled));
+      shells.refresh();
+      return lines;
+    },
+    async settle(ids, signal) {
+      const terminals = ids.flatMap((id) => shells.terminals.get(id) ?? []);
+      await untilAborted(Promise.all(terminals.map((terminal) => terminal.settled)), signal);
+      return terminals.map(describeSettledShell).join(TASK_SECTION_SEPARATOR);
+    },
+    async snapshot(ids) {
+      const terminals = ids.flatMap((id) => shells.terminals.get(id) ?? []);
+      const settled = terminals.filter((terminal) => terminal.status !== "running");
+      return {
+        text: settled.map(describeSettledShell).join(TASK_SECTION_SEPARATOR),
+        pending: terminals.filter((terminal) => terminal.status === "running").map((terminal) => terminal.id),
+      };
+    },
+  };
+}
+
+export function setupShells(pi: ExtensionAPI, background: BackgroundHub, tasks: BackgroundTasks) {
   const shells = createShellManager(pi.events);
+  tasks.register("shells", shellTaskKind(shells));
   registerShellLifecycle(pi, background, shells);
   registerShellTools(pi, shells);
 }

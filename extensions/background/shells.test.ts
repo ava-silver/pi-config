@@ -11,6 +11,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createFooterSegmentStore } from "../shared/footer-segments.ts";
 import type { BackgroundHub } from "./src/hub.ts";
+import { BackgroundTasks } from "./src/tasks.ts";
+import { setupTasks } from "./tasks.ts";
 import {
   MAX_ARTIFACT_BYTES,
   removeTerminalArtifactDirectory,
@@ -32,10 +34,12 @@ function shellTools() {
     registerTool: (tool: Tool & { name: string }) => tools.set(tool.name, tool),
     sendMessage: () => undefined,
   } as unknown as ExtensionAPI;
-  setupShells(pi, { registerProvider: () => () => undefined } as unknown as BackgroundHub);
+  const tasks = new BackgroundTasks();
+  setupShells(pi, { registerProvider: () => () => undefined } as unknown as BackgroundHub, tasks);
+  setupTasks(pi, tasks);
   return {
     run: tools.get("background_shell_run")!,
-    cancel: tools.get("background_shell_cancel")!,
+    cancel: tools.get("background_tasks")!,
     footer,
   };
 }
@@ -90,7 +94,7 @@ test("cancelling waits for buffered artifact output", async () => {
   assert.ok(outputPath);
 
   await waitForSize(outputPath, 65536);
-  await cancel.execute("test", { ids: [started.details.id] });
+  await cancel.execute("test", { action: "cancel", ids: [started.details.id] });
   assert.equal(footer.segments.get("terminals"), undefined);
   assert.ok((await fs.promises.readFile(outputPath)).length >= 65536);
   await removeTerminalArtifactDirectory(path.dirname(outputPath));

@@ -96,16 +96,7 @@ test("child denylist keeps extension and workflow structured tools available", a
 
     assert.deepEqual(
       [...CHILD_EXCLUDED_TOOL_NAMES],
-      [
-        "subagent_spawn",
-        "subagent_wait",
-        "subagent_answer",
-        "subagent_message",
-        "subagent_cancel",
-        "subagent_list",
-        "workflow",
-        "ask_user",
-      ],
+      ["subagent_spawn", "subagent_answer", "subagent_message", "workflow", "ask_user"],
     );
     const allTools = new Set(session.getAllTools().map((tool) => tool.name));
     const activeTools = new Set(session.getActiveToolNames());

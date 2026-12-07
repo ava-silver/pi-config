@@ -1,8 +1,9 @@
-// `wait` tool: wait for a delay or until a polled shell command meets a condition, without
-// spending a model turn per check. In interactive sessions a wait runs in the background, shows in
-// the background picker, and wakes the agent with its result. Subagents and non-interactive runs
-// block instead, and a steering message ends the wait early there. The first long `sleep` in a
-// bash call each session gets a tip pointing to the tool.
+// `wait` tool: wait for a delay, until a polled shell command meets a condition, or until listed
+// background tasks (subagents, shells, waits) settle, without spending a model turn per check.
+// A wait blocks by default and a steering message ends it early. With `blocking: false` in an
+// interactive session it runs in the background, shows in the background picker, and wakes the
+// agent with its result. Terminal subagents and non-interactive runs always block. The first long
+// `sleep` in a bash call each session gets a tip pointing to the tool.
 
 import {
   DEFAULT_MAX_BYTES,
@@ -17,9 +18,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Type } from "typebox";
 import { registerTransientSegment } from "../shared/footer-segments.ts";
 import type { BackgroundHub } from "./src/hub.ts";
+import { TASK_SECTION_SEPARATOR, untilAborted, type BackgroundTasks, type TaskKind } from "./src/tasks.ts";
 
-const DEFAULT_TIMEOUT_SECONDS = 600;
-const MAX_TIMEOUT_SECONDS = 7_200;
+// Longest delay a timer supports; longer ones fire at once.
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const DEFAULT_INTERVAL_SECONDS = 30;
 const MIN_INTERVAL_SECONDS = 5;
 // Each check may run this long, so a check that starts just before the deadline still finishes.
@@ -79,23 +81,26 @@ export interface WaitResult {
 }
 
 export interface WaitOptions {
-  /** Polled until it meets the condition; resolves with partial output when its signal aborts. Omit for a plain delay of `timeoutMs`. */
+  /** Polled until it meets the condition; resolves with partial output when its signal aborts. Omit for a plain delay of `timeoutMs`, or an open-ended wait without one. */
   check?: ((signal: AbortSignal) => Promise<CheckResult>) | undefined;
   /** Matched against check output. Without it, the condition is exit code 0. */
   until?: RegExp | undefined;
   intervalMs: number;
-  timeoutMs: number;
+  /** Stops polling after this long. Omit to wait until the condition is met or `interrupt` fires. */
+  timeoutMs?: number | undefined;
   /** Cancels the wait with an error. */
   signal?: AbortSignal | undefined;
   /** Ends the wait early with the `interrupted` outcome. */
   interrupt: AbortSignal;
-  onCheck?: (result: CheckResult, checks: number) => void;
+  onCheck?: ((result: CheckResult, checks: number) => void) | undefined;
 }
 
-/** Sleep for `ms`; returns false when `interrupt` fires first and throws when `signal` aborts. */
-async function pause(ms: number, interrupt: AbortSignal, signal?: AbortSignal): Promise<boolean> {
+/** Sleep for `ms` (forever when omitted); returns false when `interrupt` fires first and throws when `signal` aborts. */
+async function pause(ms: number | undefined, interrupt: AbortSignal, signal?: AbortSignal): Promise<boolean> {
   try {
-    await delay(ms, undefined, { signal: signal ? AbortSignal.any([signal, interrupt]) : interrupt });
+    const stop = signal ? AbortSignal.any([signal, interrupt]) : interrupt;
+    while (ms === undefined) await delay(MAX_TIMER_MS, undefined, { signal: stop });
+    await delay(ms, undefined, { signal: stop });
     return true;
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -108,7 +113,7 @@ export async function waitFor(options: WaitOptions): Promise<WaitResult> {
   const { check, until, intervalMs, timeoutMs, signal, interrupt, onCheck } = options;
   const start = Date.now();
   const elapsedMs = () => Date.now() - start;
-  const remaining = () => timeoutMs - elapsedMs();
+  const remaining = () => (timeoutMs === undefined ? Infinity : timeoutMs - elapsedMs());
 
   if (!check) {
     const finished = await pause(timeoutMs, interrupt, signal);
@@ -166,8 +171,7 @@ export function summarize(result: WaitResult): string {
   return `${headline}\nLast exit code: ${result.last.code}\n${output ? `Last output:\n${output}` : "No output."}`;
 }
 
-const clamp = (value: number | undefined, fallback: number, min: number, max: number) =>
-  Math.min(max, Math.max(min, value ?? fallback));
+const toMs = (seconds: number, min: number) => Math.min(MAX_TIMER_MS, Math.max(min, seconds) * 1_000);
 
 const WAIT_RESULT_MESSAGE = "wait-result";
 
@@ -178,6 +182,11 @@ interface BackgroundWait {
   controller: AbortController;
   checks: number;
   last?: CheckResult;
+  /** Resolves with this wait's report section once it finishes or is cancelled. */
+  done: Promise<string>;
+  finish(section: string): void;
+  /** Other waits currently waiting on this one; while any are, they receive its result instead of a message. */
+  waiters: number;
 }
 
 function formatElapsed(ms: number) {
@@ -185,32 +194,39 @@ function formatElapsed(ms: number) {
 }
 
 const WaitParameters = Type.Object({
+  ids: Type.Optional(
+    Type.Array(Type.String(), {
+      maxItems: 64,
+      description:
+        'Task IDs to wait for, e.g. ["sa-1", "tr-2", "w-3"]. Settles when every task has settled; a subagent may instead ask a question. Not combinable with `command`.',
+    }),
+  ),
   command: Type.Optional(
     Type.String({
       description:
-        "Shell command to poll, run in the current directory. Make it cheap and idempotent. Omit for a plain delay.",
+        "Shell command to poll, run in the current directory. Make it cheap and idempotent. Omit to wait on `ids`, for a delay, or with neither until cancelled. Not combinable with `ids`.",
     }),
   ),
   until: Type.Optional(
     Type.String({
       description:
-        "JavaScript regex matched against the last 100KB of the command's combined stdout and stderr. Default: stop when the command exits 0.",
+        "JavaScript regex matched against the last 100KB of the command's combined stdout and stderr. Default: stop when the command exits 0. Only with `command`.",
     }),
   ),
   interval_seconds: Type.Optional(
     Type.Number({
-      description: `Seconds between checks. Default ${DEFAULT_INTERVAL_SECONDS}, minimum ${MIN_INTERVAL_SECONDS}.`,
+      description: `Seconds between checks. Default ${DEFAULT_INTERVAL_SECONDS}, minimum ${MIN_INTERVAL_SECONDS}. Only with \`command\`.`,
     }),
   ),
   timeout_seconds: Type.Optional(
     Type.Number({
-      description: `Maximum seconds to wait; the delay itself when command is omitted. No check starts after this, and each check may run up to ${MAX_CHECK_MS / 1_000}s. Default ${DEFAULT_TIMEOUT_SECONDS}, maximum ${MAX_TIMEOUT_SECONDS}.`,
+      description: `Maximum seconds to wait. Default: no timeout. With ids, tasks that settled in time are reported and the rest keep running. With command, no check starts after this and each check may run up to ${MAX_CHECK_MS / 1_000}s.`,
     }),
   ),
-  background: Type.Optional(
+  blocking: Type.Optional(
     Type.Boolean({
       description:
-        "Default true: return immediately and deliver the result later as a message that starts a new turn, so the user can keep talking to you. Set false to block until the result is ready. Ignored (always blocks) in subagents and non-interactive runs.",
+        "Default true: block until the wait ends and return its result. Set false to return a wait ID at once and receive the result later as a message that starts a new turn. Ignored (always blocks) in subagents and non-interactive runs.",
     }),
   ),
   title: Type.Optional(
@@ -222,7 +238,7 @@ interface WaitPlan {
   check: WaitOptions["check"];
   until: RegExp | undefined;
   intervalMs: number;
-  timeoutMs: number;
+  timeoutMs: number | undefined;
 }
 
 function planWait(
@@ -239,9 +255,8 @@ function planWait(
   const { command } = params;
   return {
     until,
-    timeoutMs: clamp(params.timeout_seconds, DEFAULT_TIMEOUT_SECONDS, 1, MAX_TIMEOUT_SECONDS) * 1_000,
-    intervalMs:
-      clamp(params.interval_seconds, DEFAULT_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, MAX_TIMEOUT_SECONDS) * 1_000,
+    timeoutMs: params.timeout_seconds === undefined ? undefined : toMs(params.timeout_seconds, 1),
+    intervalMs: toMs(params.interval_seconds ?? DEFAULT_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS),
     check: command
       ? async (runSignal: AbortSignal): Promise<CheckResult> => {
           const output = outputTail(MAX_CHECK_OUTPUT_BYTES);
@@ -261,14 +276,83 @@ function planWait(
   };
 }
 
+interface WaitControl {
+  signal?: AbortSignal | undefined;
+  /** Ends the wait early with an `interrupted` outcome. */
+  interrupt: AbortSignal;
+  onCheck?: ((result: CheckResult, checks: number) => void) | undefined;
+  onProgress?: (text: string) => void;
+}
+
+interface WaitReport {
+  text: string;
+  outcome: string;
+  details: Record<string, unknown>;
+}
+
+interface WaitJob {
+  title: string;
+  /** What the wait ends on, for the start message. */
+  until: string;
+  run(control: WaitControl): Promise<WaitReport>;
+}
+
+const timeoutLabel = (timeoutMs: number | undefined) =>
+  timeoutMs === undefined ? "no timeout" : `up to ${formatDuration(timeoutMs)}`;
+
+const commandPlanJob = (plan: WaitPlan, title: string | undefined, command: string | undefined): WaitJob => ({
+  title:
+    title ||
+    command?.slice(0, 60) ||
+    (plan.timeoutMs === undefined ? "open-ended wait" : `${formatDuration(plan.timeoutMs)} delay`),
+  until: timeoutLabel(plan.timeoutMs),
+  async run({ signal, interrupt, onCheck }) {
+    const result = await waitFor({ ...plan, signal, interrupt, onCheck });
+    return {
+      text: summarize(result),
+      outcome: result.outcome,
+      details: { outcome: result.outcome, checks: result.checks, elapsedMs: result.elapsedMs },
+    };
+  },
+});
+
+const tasksJob = (tasks: BackgroundTasks, ids: string[], title: string, timeoutMs: number | undefined): WaitJob => ({
+  title,
+  until: `${ids.join(", ")} settle; ${timeoutLabel(timeoutMs)}`,
+  async run({ signal, interrupt, onProgress }) {
+    const stop = AbortSignal.any([interrupt, ...(timeoutMs === undefined ? [] : [AbortSignal.timeout(timeoutMs)])]);
+    const { text, pending } = await tasks.settle(ids, {
+      signal: signal ?? new AbortController().signal,
+      stop,
+      onProgress,
+    });
+    if (pending.length === 0) return { text, outcome: "settled", details: { ids } };
+    const headline = interrupt.aborted
+      ? "Stopped waiting: a new user message arrived."
+      : `Timed out after ${formatDuration(timeoutMs ?? 0)}.`;
+    return {
+      text: `${headline} Still running (they keep running): ${pending.join(", ")}.${text ? `\n\n${text}` : ""}`,
+      outcome: interrupt.aborted ? "interrupted" : "timeout",
+      details: { ids, pending },
+    };
+  },
+});
+
 /**
  * Register the `wait` tool. Terminal subagents pass `backgroundAvailable: false`: the parent only
- * sees child turns that its own messages started, so a background wake-up would never reach it.
+ * sees child turns that its own messages started, so a wake-up message would never reach it.
  */
-export function setupWaits(pi: ExtensionAPI, background: BackgroundHub, options: { backgroundAvailable: boolean }) {
+export function setupWaits(
+  pi: ExtensionAPI,
+  background: BackgroundHub,
+  tasks: BackgroundTasks,
+  options: { backgroundAvailable: boolean },
+) {
   const shell = createLocalBashOperations();
   const interrupts = new Set<AbortController>();
   const waits = new Map<string, BackgroundWait>();
+  /** Report sections of waits that finished while another wait was awaiting them. */
+  const consumed = new Map<string, string>();
   const listeners = new Set<() => void>();
   let nextId = 1;
   let tipShown = false;
@@ -284,14 +368,57 @@ export function setupWaits(pi: ExtensionAPI, background: BackgroundHub, options:
   };
   const cancel = (id: string) => {
     const wait = waits.get(id);
-    if (!wait) return false;
+    if (!wait) return undefined;
     wait.controller.abort();
+    wait.finish(`## ${wait.id} "${wait.title}" was cancelled`);
     waits.delete(id);
     refresh();
-    return true;
+    return wait;
   };
-  const runsInBackground = (ctx: ExtensionContext, requested: boolean | undefined) =>
-    (requested ?? true) && options.backgroundAvailable && ctx.hasUI;
+  const runsInBackground = (ctx: ExtensionContext, blocking: boolean | undefined) =>
+    blocking === false && options.backgroundAvailable && ctx.hasUI;
+  const taskKind: TaskKind = {
+    name: "wait",
+    has: (id) => waits.has(id),
+    list: () =>
+      [...waits.values()].map(
+        (wait) =>
+          `${wait.id} [running] "${wait.title}" (${formatElapsed(Date.now() - wait.startedAt)}${wait.last ? `, check ${wait.checks}: exit ${wait.last.code}` : ""})`,
+      ),
+    async cancel(ids) {
+      return ids.map((id) => {
+        const wait = cancel(id);
+        return wait ? `Cancelled ${id} "${wait.title}".` : `${id} already finished.`;
+      });
+    },
+    // A wait that finished while awaited delivers no message of its own, so report it here.
+    async snapshot(ids) {
+      const pending = ids.filter((id) => waits.has(id));
+      const finished = ids
+        .filter((id) => !pending.includes(id))
+        .map((id) => {
+          const section = consumed.get(id) ?? `## ${id} finished (its result arrives as its own message)`;
+          consumed.delete(id);
+          return section;
+        });
+      return { text: finished.join(TASK_SECTION_SEPARATOR), pending };
+    },
+    async settle(ids, signal) {
+      const tracked = ids.flatMap((id) => waits.get(id) ?? []);
+      for (const wait of tracked) wait.waiters++;
+      try {
+        const sections = await untilAborted(
+          Promise.all(ids.map((id) => waits.get(id)?.done ?? Promise.resolve(`## ${id} (no longer running)`))),
+          signal,
+        );
+        return sections.join(TASK_SECTION_SEPARATOR);
+      } finally {
+        for (const wait of tracked) wait.waiters--;
+        if (!signal.aborted) for (const id of ids) consumed.delete(id);
+      }
+    },
+  };
+  tasks.register("waits", taskKind);
 
   pi.on("session_start", () => {
     tipShown = false;
@@ -339,17 +466,27 @@ export function setupWaits(pi: ExtensionAPI, background: BackgroundHub, options:
     for (const controller of interrupts) controller.abort();
   });
 
-  const startBackgroundWait = (plan: WaitPlan, title: string) => {
+  const startBackgroundWait = (job: WaitJob) => {
+    const { promise: done, resolve: finish } = Promise.withResolvers<string>();
     const wait: BackgroundWait = {
       id: `w-${nextId++}`,
-      title,
+      title: job.title,
       startedAt: Date.now(),
       controller: new AbortController(),
       checks: 0,
+      done,
+      finish,
+      waiters: 0,
     };
     waits.set(wait.id, wait);
     refresh();
-    const deliver = (content: string, outcome: string) =>
+    const deliver = (content: string, outcome: string) => {
+      const section = `## ${wait.id} "${wait.title}" finished\n${content}`;
+      wait.finish(section);
+      if (wait.waiters > 0) {
+        consumed.set(wait.id, section);
+        return;
+      }
       pi.sendMessage(
         {
           customType: WAIT_RESULT_MESSAGE,
@@ -359,18 +496,19 @@ export function setupWaits(pi: ExtensionAPI, background: BackgroundHub, options:
         },
         { deliverAs: "followUp", triggerTurn: true },
       );
-    void waitFor({
-      ...plan,
-      signal: wait.controller.signal,
-      interrupt: new AbortController().signal,
-      onCheck: (last, checks) => {
-        wait.last = last;
-        wait.checks = checks;
-        refresh();
-      },
-    })
+    };
+    void job
+      .run({
+        signal: wait.controller.signal,
+        interrupt: new AbortController().signal,
+        onCheck: (last, checks) => {
+          wait.last = last;
+          wait.checks = checks;
+          refresh();
+        },
+      })
       .then(
-        (result) => deliver(summarize(result), result.outcome),
+        (report) => deliver(report.text, report.outcome),
         (error: unknown) => {
           if (!wait.controller.signal.aborted) deliver(`The wait failed: ${String(error)}`, "error");
         },
@@ -385,66 +523,59 @@ export function setupWaits(pi: ExtensionAPI, background: BackgroundHub, options:
     name: "wait",
     label: "Wait",
     description:
-      "Wait without spending model turns. With `command`, run it every `interval_seconds` until it exits 0 (or its output matches `until`); without `command`, wait `timeout_seconds`. By default it runs in the background: it returns a wait ID immediately and delivers the result later as a message that starts a new turn. With `background: false`, in subagents, and in non-interactive runs, it blocks and returns the result.",
-    promptSnippet: "Wait for a delay or until a polled shell command meets a condition",
+      "Wait without spending model turns. With `command`, run it every `interval_seconds` until it exits 0 (or its output matches `until`). With `ids`, wait until every listed background task settles: a subagent (sa-N) settles or asks you a question, a shell (tr-N) exits, a wait (w-N) finishes; you get each one's result, exit status with an output tail, or summary. With neither, wait for `timeout_seconds`, or with no arguments until the wait is cancelled or, when blocking, a user message arrives. Provide at most one of `command` and `ids`; `until` and `interval_seconds` need `command`. `timeout_seconds` is optional; there is no default timeout. On timeout with `ids`, you get the tasks that settled and a list of those still running, which keep running. By default it blocks until the result is ready (a user message ends it early). With `blocking: false` it returns a wait ID immediately and delivers the result later as a message that starts a new turn; subagents and non-interactive runs always block.",
+    promptSnippet: "Wait for a delay, a polled shell command, or background tasks (subagents, shells, waits) to settle",
     promptGuidelines: [
-      "Use wait instead of `sleep` in bash when waiting on CI, deployments, or other external state; put the status check in `command` so polling costs no model turns.",
-      "Prefer background waits so the user can keep talking to you; after starting one, end your turn or continue unrelated work, and do not poll it. Use `background: false` only for waits under about 30 seconds that your very next step depends on, such as a local server starting.",
+      'Use wait instead of `sleep` in bash when waiting on CI, deployments, or other external state; put the status check in `command` so polling costs no model turns. To watch a shell\'s output, poll its log, e.g. `command: "rg -q Listening <log path>"`.',
+      "Subagent results and questions wake you automatically. Background shells do not; to be woken when one exits, use wait with its `ids`.",
+      "Wait blocks by default, which suits short waits (under a minute or so) that your next step depends on. Use `blocking: false` for long waits (CI, deployments, long subagent work) or when talking with the user in between helps: end your turn or continue unrelated work, do not poll, and the result arrives later as a message that starts a new turn.",
     ],
     parameters: WaitParameters,
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
-      const plan = planWait(params, ctx.cwd, shell);
-      const title = params.title?.trim() || params.command?.slice(0, 60) || `${formatDuration(plan.timeoutMs)} delay`;
+      if (params.command !== undefined && params.ids !== undefined)
+        throw new Error("Provide either command or ids, not both.");
+      if (params.command === undefined && (params.until !== undefined || params.interval_seconds !== undefined))
+        throw new Error(
+          'until and interval_seconds apply only with command. To watch a shell\'s output, poll its log: command: "rg -q Listening <log path>".',
+        );
+      const title = params.title?.trim();
+      const job = params.ids
+        ? tasksJob(
+            tasks,
+            tasks.group(params.ids).flatMap((group) => group.ids),
+            title || `Wait for ${params.ids.join(", ").slice(0, 50)}`,
+            params.timeout_seconds === undefined ? undefined : toMs(params.timeout_seconds, 1),
+          )
+        : commandPlanJob(planWait(params, ctx.cwd, shell), title, params.command);
 
-      if (runsInBackground(ctx, params.background)) {
-        const wait = startBackgroundWait(plan, title);
+      if (runsInBackground(ctx, params.blocking)) {
+        const wait = startBackgroundWait(job);
         return {
           content: [
             {
               type: "text",
-              text: `Started wait ${wait.id} "${title}" (up to ${formatDuration(plan.timeoutMs)}). Its result arrives as a message when it finishes; cancel it with wait_cancel.`,
+              text: `Started wait ${wait.id} "${job.title}" (${job.until}). Its result arrives as a message when it finishes; cancel it with background_tasks.`,
             },
           ],
-          details: { id: wait.id, background: true },
+          details: { id: wait.id, blocking: false },
         };
       }
 
       const interrupt = new AbortController();
       interrupts.add(interrupt);
-      onUpdate?.({
-        content: [{ type: "text", text: `Waiting up to ${formatDuration(plan.timeoutMs)}` }],
-        details: undefined,
-      });
+      onUpdate?.({ content: [{ type: "text", text: `Waiting (${job.until})` }], details: undefined });
       try {
-        const result = await waitFor({
-          ...plan,
+        const report = await job.run({
           signal,
           interrupt: interrupt.signal,
           onCheck: (last, checks) =>
             onUpdate?.({ content: [{ type: "text", text: `Check ${checks}: exit ${last.code}` }], details: undefined }),
+          onProgress: (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }),
         });
-        return {
-          content: [{ type: "text", text: summarize(result) }],
-          details: { outcome: result.outcome, checks: result.checks, elapsedMs: result.elapsedMs },
-        };
+        return { content: [{ type: "text", text: report.text }], details: report.details };
       } finally {
         interrupts.delete(interrupt);
       }
-    },
-  });
-
-  pi.registerTool({
-    name: "wait_cancel",
-    label: "Cancel Waits",
-    description: "Cancel one or more background waits started by the wait tool. Cancelled waits deliver no result.",
-    parameters: Type.Object({
-      ids: Type.Array(Type.String(), { description: 'Wait IDs to cancel, e.g. ["w-1"]', maxItems: 64 }),
-    }),
-    async execute(_toolCallId, params) {
-      const lines = [...new Set(params.ids)].map((id) =>
-        cancel(id) ? `Cancelled ${id}.` : `${id} is not running. Running: ${[...waits.keys()].join(", ") || "none"}.`,
-      );
-      return { content: [{ type: "text", text: lines.join("\n") }], details: { ids: params.ids } };
     },
   });
 }

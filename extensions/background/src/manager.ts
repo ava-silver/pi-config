@@ -94,7 +94,7 @@ export interface SubagentReadModel {
   requestAbort(id: string): void;
   /**
    * Register the settle hook. `consumed` is true when an active
-   * subagent_wait/cancel is collecting the result (so it must not also be
+   * a wait or cancel is collecting the result (so it must not also be
    * delivered as a follow-up message).
    */
   setOnSettled(hook: ((snap: SubagentSnapshot, consumed: boolean) => void) | undefined): void;
@@ -399,7 +399,7 @@ function spawn(state: ManagerState, spawnFn: SpawnFn, task: SpawnTask) {
         });
       if (runningCount(state) + state.reserved >= MAX_RUNNING)
         return new ConcurrencyLimitError({
-          message: `Max ${MAX_RUNNING} subagents can run concurrently. Wait for one to finish (subagent_wait) before spawning another.`,
+          message: `Max ${MAX_RUNNING} subagents can run concurrently. Wait for one to finish (wait with ids) before spawning another.`,
         });
       state.reserved++;
       return Effect.void;

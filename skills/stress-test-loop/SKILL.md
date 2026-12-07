@@ -19,7 +19,7 @@ Pair the parent with one persistent partner. The parent edits the target; the pa
 7. Verify every claim. Resolve each ledger item as fixed, rejected with evidence, accepted risk, or awaiting product input, then send the updated textual ledger through `subagent_message`. Record an owner and exit condition for accepted blockers.
 8. Send milestones only when they affect coordination, such as resource creation, deployment or telemetry waits, and cleanup. Proactively message new context or corrections; this can also continue a settled partner.
 9. Ask the user only for unavailable product intent or an irreducible tradeoff, relay the decision, and continue. Finish when no actionable defects remain; acknowledged product decisions, external blockers, and untested risks do not prevent settlement.
-10. After consensus, use `subagent_wait` to collect the partner's settled final report before responding to the user. Report changes, ledger disposition, coverage, cleanup status, and remaining blockers or risks.
+10. After consensus, use `wait` with the partner's ID in `ids` to collect the partner's settled final report before responding to the user. Report changes, ledger disposition, coverage, cleanup status, and remaining blockers or risks.
 
 ## Subagent prompt
 

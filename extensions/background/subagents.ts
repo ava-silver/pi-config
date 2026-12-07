@@ -6,12 +6,11 @@
  * Tools (for the parent LLM):
  * - subagent_spawn: start work in the background and return an id immediately
  *   (prompt, name, working_dir, model, reasoning_effort). Max 16 running at once.
- * - subagent_wait: block until the listed subagents settle or ask a question.
  * - subagent_message: answer a pending question or steer/continue a subagent.
- * - subagent_cancel: stop one or more running subagents.
- * - subagent_compact: summarize idle subagents' context so they resume cheaply.
- * - subagent_remove: stop tracking idle subagents, here and on session resume.
- * - subagent_list: list all subagents.
+ *
+ * Waiting for, listing, cancelling, compacting, and removing subagents go
+ * through the `wait` and `background_tasks` tools (waits.ts, tasks.ts); this
+ * file registers the subagent side of them.
  *
  * Subagent results are delivered automatically when they settle. The parent
  * can message, inspect, wait for, or cancel them. `/background` opens the
@@ -56,23 +55,15 @@ import {
   type ScopedModelOption,
   SUBAGENT_MESSAGE_PARAMETER_DESCRIPTIONS,
   SUBAGENT_MESSAGE_TOOL_DESCRIPTION,
-  SUBAGENT_CANCEL_PARAMETER_DESCRIPTIONS,
-  SUBAGENT_CANCEL_TOOL_DESCRIPTION,
-  SUBAGENT_COMPACT_PARAMETER_DESCRIPTIONS,
-  SUBAGENT_COMPACT_TOOL_DESCRIPTION,
-  SUBAGENT_LIST_TOOL_DESCRIPTION,
-  SUBAGENT_REMOVE_PARAMETER_DESCRIPTIONS,
-  SUBAGENT_REMOVE_TOOL_DESCRIPTION,
   SUBAGENT_SPAWN_PARAMETER_DESCRIPTIONS,
   SUBAGENT_SPAWN_PROMPT_GUIDELINES,
   SUBAGENT_SPAWN_PROMPT_SNIPPET,
-  SUBAGENT_WAIT_PARAMETER_DESCRIPTIONS,
-  SUBAGENT_WAIT_TOOL_DESCRIPTION,
 } from "./src/prompt.ts";
 import { createDeferredResultDelivery } from "./src/result-delivery.ts";
 import { createSubagentRuntime, runTool, type SubagentRuntime, terminalBackendAvailable } from "./src/runtime.ts";
 import { openTakeoverView } from "./src/ui/takeover.ts";
 import type { BackgroundHub } from "./src/hub.ts";
+import { TASK_SECTION_SEPARATOR, type BackgroundTasks, type TaskKind } from "./src/tasks.ts";
 
 const SUBAGENT_OUTPUT_MAX_BYTES = 24 * 1024;
 const WAIT_OUTPUT_MAX_BYTES = 48 * 1024;
@@ -177,11 +168,11 @@ function requireKnownIds(manager: SubagentManagerShape, ids: ReadonlyArray<strin
   return unique;
 }
 
-/** A batch tool's text result, thrown as a tool error when every id failed. */
-function batchResult<T extends { errorText?: string }>(report: ReadonlyArray<T>, lines: string[]) {
+/** A batch operation's text, thrown as a tool error when every id failed. */
+function batchText<T extends { errorText?: string }>(report: ReadonlyArray<T>, lines: string[]) {
   const text = lines.join("\n");
   if (report.every((entry) => entry.errorText !== undefined)) throw new Error(text);
-  return { content: [{ type: "text" as const, text }], details: { results: report } };
+  return text;
 }
 
 function truncatedOutput(snap: SubagentSnapshot, maxBytes = SUBAGENT_OUTPUT_MAX_BYTES): string {
@@ -587,43 +578,6 @@ function registerSpawnTool(pi: ExtensionAPI, controller: SubagentController) {
   });
 }
 
-function registerWaitTool(pi: ExtensionAPI, controller: SubagentController) {
-  pi.registerTool({
-    name: "subagent_wait",
-    label: "Wait for Subagents",
-    description: SUBAGENT_WAIT_TOOL_DESCRIPTION,
-    parameters: Type.Object({
-      ids: Type.Array(Type.String(), {
-        maxItems: 64,
-        description: SUBAGENT_WAIT_PARAMETER_DESCRIPTIONS.ids,
-      }),
-    }),
-    renderCall(args, theme) {
-      const label = args.ids?.join(", ") ?? "";
-      return new Text(theme.fg("toolTitle", "subagent_wait") + (label ? " " + theme.fg("dim", label) : ""), 0, 0);
-    },
-    async execute(_toolCallId, params, signal, onUpdate) {
-      const manager = await controller.getManager();
-      const ids = requireKnownIds(manager, params.ids);
-      await runTool(
-        controller.getRuntime(),
-        manager.waitFor(ids, (pending) =>
-          onUpdate?.({
-            content: [{ type: "text", text: `Waiting for ${pending.join(", ")}...` }],
-            details: { pending },
-          }),
-        ),
-        {
-          ...(signal === undefined ? {} : { signal }),
-          interruptMessage: "Wait aborted. Subagents keep running.",
-        },
-      );
-      controller.consumeResults(ids);
-      return waitResult(manager, ids);
-    },
-  });
-}
-
 function waitResult(manager: SubagentManagerShape, ids: string[]) {
   const sections: string[] = [];
   let remainingBytes = WAIT_OUTPUT_MAX_BYTES;
@@ -660,25 +614,16 @@ function waitResult(manager: SubagentManagerShape, ids: string[]) {
     sections.push(section);
     remainingBytes -= sectionBytes;
   }
-  const bounded = truncateHead(sections.join("\n\n---\n\n"), {
+  const bounded = truncateHead(sections.join(TASK_SECTION_SEPARATOR), {
     maxBytes: WAIT_OUTPUT_MAX_BYTES - 128,
     maxLines: DEFAULT_MAX_LINES,
   });
-  const text = bounded.truncated
+  return bounded.truncated
     ? `${bounded.content}\n\n[wait output truncated at the total output limit]`
     : bounded.content;
-  return {
-    content: [{ type: "text" as const, text }],
-    details: {
-      results: ids.map((id) => {
-        const snap = manager.view.get(id);
-        return { id, title: snap?.title, status: snap?.status };
-      }),
-    },
-  };
 }
 
-function registerSimpleSubagentTools(pi: ExtensionAPI, controller: SubagentController) {
+function registerMessageTool(pi: ExtensionAPI, controller: SubagentController) {
   pi.registerTool({
     name: "subagent_message",
     label: "Message Subagent",
@@ -710,124 +655,82 @@ function registerSimpleSubagentTools(pi: ExtensionAPI, controller: SubagentContr
       };
     },
   });
-  pi.registerTool({
-    name: "subagent_cancel",
-    label: "Cancel Subagents",
-    description: SUBAGENT_CANCEL_TOOL_DESCRIPTION,
-    parameters: Type.Object({
-      ids: Type.Array(Type.String(), {
-        description: SUBAGENT_CANCEL_PARAMETER_DESCRIPTIONS.ids,
-      }),
-    }),
-    renderCall(args, theme) {
-      const label = args.ids?.join(", ") ?? "";
-      return new Text(theme.fg("toolTitle", "subagent_cancel") + (label ? " " + theme.fg("dim", label) : ""), 0, 0);
-    },
-    async execute(_toolCallId, params) {
+}
+
+/** The subagent side of `wait` and `background_tasks`. */
+function registerSubagentTasks(tasks: BackgroundTasks, controller: SubagentController) {
+  const kind: TaskKind = {
+    name: "subagent",
+    has: (id) => controller.getView()?.get(id) !== undefined,
+    list: () => (controller.getView()?.list() ?? []).map(describeSubagentProgress),
+    async cancel(ids) {
       const manager = await controller.getManager();
-      const ids = requireKnownIds(manager, params.ids);
-      const report = await runTool(controller.getRuntime(), manager.cancel(ids));
-      const lines = report.map((entry) =>
+      const report = await runTool(controller.getRuntime(), manager.cancel(requireKnownIds(manager, ids)));
+      return report.map((entry) =>
         entry.cancelled
           ? `Cancelled ${entry.id} "${entry.title}".`
           : `${entry.id} "${entry.title}" was already ${entry.status}.`,
       );
-      return {
-        content: [{ type: "text", text: lines.join("\n") }],
-        details: {
-          results: report.map((entry) => ({
-            id: entry.id,
-            title: entry.title,
-            status: entry.status,
-          })),
-        },
-      };
     },
-  });
-  pi.registerTool({
-    name: "subagent_compact",
-    label: "Compact Subagents",
-    description: SUBAGENT_COMPACT_TOOL_DESCRIPTION,
-    parameters: Type.Object({
-      ids: Type.Array(Type.String(), {
-        maxItems: 64,
-        description: SUBAGENT_COMPACT_PARAMETER_DESCRIPTIONS.ids,
-      }),
-      instructions: Type.Optional(Type.String({ description: SUBAGENT_COMPACT_PARAMETER_DESCRIPTIONS.instructions })),
-    }),
-    renderCall(args, theme) {
-      const label = args.ids?.join(", ") ?? "";
-      return new Text(theme.fg("toolTitle", "subagent_compact") + (label ? " " + theme.fg("dim", label) : ""), 0, 0);
-    },
-    async execute(_toolCallId, params, signal) {
+    async settle(ids, signal, onProgress) {
       const manager = await controller.getManager();
-      const ids = requireKnownIds(manager, params.ids);
-      const instructions = params.instructions?.trim() || undefined;
-      const report = await runTool(controller.getRuntime(), manager.compact(ids, instructions), {
-        ...(signal === undefined ? {} : { signal }),
-        interruptMessage: "Compaction wait aborted. Subagents may still finish compacting.",
+      const known = requireKnownIds(manager, ids);
+      await runTool(
+        controller.getRuntime(),
+        manager.waitFor(known, (pending) => onProgress?.(`Waiting for ${pending.join(", ")}...`)),
+        { signal, interruptMessage: "Wait aborted. Subagents keep running." },
+      );
+      controller.consumeResults(known);
+      return waitResult(manager, known);
+    },
+    async snapshot(ids) {
+      const manager = await controller.getManager();
+      const known = requireKnownIds(manager, ids);
+      const pending = known.filter((id) => {
+        const snap = manager.view.get(id);
+        return snap?.status === "running" && snap.pendingQuestions.length === 0;
       });
-      const lines = report.map((entry) =>
-        entry.errorText !== undefined
-          ? `Did not compact ${entry.id} "${entry.title}": ${entry.errorText}`
-          : `Compacted ${entry.id} "${entry.title}": ${formatCompactTokens(entry.tokensBefore ?? 0)} tokens` +
-            (entry.estimatedTokensAfter === undefined
-              ? "."
-              : ` -> about ${formatCompactTokens(entry.estimatedTokensAfter)}.`),
-      );
-      return batchResult(report, lines);
+      const settled = known.filter((id) => !pending.includes(id));
+      controller.consumeResults(settled);
+      return { text: settled.length > 0 ? waitResult(manager, settled) : "", pending };
     },
-  });
-  pi.registerTool({
-    name: "subagent_remove",
-    label: "Remove Subagents",
-    description: SUBAGENT_REMOVE_TOOL_DESCRIPTION,
-    parameters: Type.Object({
-      ids: Type.Array(Type.String(), {
-        maxItems: 64,
-        description: SUBAGENT_REMOVE_PARAMETER_DESCRIPTIONS.ids,
-      }),
-    }),
-    renderCall(args, theme) {
-      const label = args.ids?.join(", ") ?? "";
-      return new Text(theme.fg("toolTitle", "subagent_remove") + (label ? " " + theme.fg("dim", label) : ""), 0, 0);
-    },
-    async execute(_toolCallId, params) {
+    async compact(ids, instructions, signal) {
       const manager = await controller.getManager();
-      const report = await runTool(controller.getRuntime(), manager.remove(requireKnownIds(manager, params.ids)));
-      controller.forget(report.filter((entry) => entry.errorText === undefined).map((entry) => entry.id));
-      const lines = report.map((entry) =>
-        entry.errorText === undefined
-          ? `Removed ${entry.id} "${entry.title}".`
-          : `Did not remove ${entry.id} "${entry.title}": ${entry.errorText}`,
-      );
-      return batchResult(report, lines);
-    },
-  });
-  pi.registerTool({
-    name: "subagent_list",
-    label: "List Subagents",
-    description: SUBAGENT_LIST_TOOL_DESCRIPTION,
-    parameters: Type.Object({}),
-    renderCall(_args, theme) {
-      return new Text(theme.fg("toolTitle", "subagent_list"), 0, 0);
-    },
-    async execute() {
-      const manager = await controller.getManager();
-      const subs = manager.view.list();
-      const text = subs.length === 0 ? "No subagents." : subs.map(describeSubagentProgress).join("\n");
-      return {
-        content: [{ type: "text", text }],
-        details: {
-          subagents: subs.map((snap) => ({
-            id: snap.id,
-            title: snap.title,
-            status: snap.status,
-          })),
+      const report = await runTool(
+        controller.getRuntime(),
+        manager.compact(requireKnownIds(manager, ids), instructions),
+        {
+          ...(signal === undefined ? {} : { signal }),
+          interruptMessage: "Compaction wait aborted. Subagents may still finish compacting.",
         },
-      };
+      );
+      return batchText(
+        report,
+        report.map((entry) =>
+          entry.errorText !== undefined
+            ? `Did not compact ${entry.id} "${entry.title}": ${entry.errorText}`
+            : `Compacted ${entry.id} "${entry.title}": ${formatCompactTokens(entry.tokensBefore ?? 0)} tokens` +
+              (entry.estimatedTokensAfter === undefined
+                ? "."
+                : ` -> about ${formatCompactTokens(entry.estimatedTokensAfter)}.`),
+        ),
+      );
     },
-  });
+    async remove(ids) {
+      const manager = await controller.getManager();
+      const report = await runTool(controller.getRuntime(), manager.remove(requireKnownIds(manager, ids)));
+      controller.forget(report.filter((entry) => entry.errorText === undefined).map((entry) => entry.id));
+      return batchText(
+        report,
+        report.map((entry) =>
+          entry.errorText === undefined
+            ? `Removed ${entry.id} "${entry.title}".`
+            : `Did not remove ${entry.id} "${entry.title}": ${entry.errorText}`,
+        ),
+      );
+    },
+  };
+  tasks.register("subagents", kind);
 }
 
 type SubagentMessageDetails = {
@@ -901,11 +804,11 @@ function registerSubagentMessageRenderers(pi: ExtensionAPI) {
   pi.registerMessageRenderer("subagent-result", renderer("result"));
 }
 
-export function setupSubagents(pi: ExtensionAPI, background: BackgroundHub) {
+export function setupSubagents(pi: ExtensionAPI, background: BackgroundHub, tasks: BackgroundTasks) {
   const controller = createSubagentController(pi);
   registerSpawnTool(pi, controller);
   registerSubagentLifecycle(pi, background, controller);
-  registerWaitTool(pi, controller);
-  registerSimpleSubagentTools(pi, controller);
+  registerMessageTool(pi, controller);
+  registerSubagentTasks(tasks, controller);
   registerSubagentMessageRenderers(pi);
 }

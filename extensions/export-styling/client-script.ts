@@ -176,6 +176,10 @@ export const PRETTY_EXPORT_JS = `
           }
           case 'subagent_list':
             return { badge: 'subagents', summary: 'list' };
+          case 'background_tasks': {
+            var taskIds = Array.isArray(args.ids) ? args.ids.join(', ') : '';
+            return { badge: 'tasks', summary: [args.action, taskIds].filter(Boolean).join(' ') };
+          }
           case 'slack_search':
             return { badge: 'slack', summary: 'search ' + compactLine(args.query || '', 120) };
           case 'slack_read':

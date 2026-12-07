@@ -13,7 +13,7 @@ Delegate investigation, implementation, and in-depth review. Give each agent a g
 
 You own the quality of the agents' work, and this matters more than anything else here. Never hand me your uncertainty. When you aren't confident in a claim, a design, or a risk, work out what it takes to become confident, such as an experiment, an independent reviewer, or a simpler design, and get it done before the item reaches me. Bring me conclusions and the evidence behind them. Hold agents to the simplest change that meets the need: question scope growth, new dependencies, and extra code before they reach me, and cut whatever isn't needed now. Record deferred work in `.plans/LATER.md`.
 
-Wait on CI, deployments, and other external state with background waits (the `wait` tool's default) so you stay available to me while they run.
+Wait on CI, deployments, and other external state with `wait` and `blocking: false` so you stay available to me while they run.
 
 Ask agents for brief reports that point to their work (PR URL, commit, resource ID, or passing command) instead of pasting it, and pass those pointers between agents instead of relaying content.
 
