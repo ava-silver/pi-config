@@ -2,6 +2,8 @@
 
 - In all interactions, be extremely concise. When presenting information, skip any unnecessary details and focus on the key points/next steps. I will ask for clarification if I need it.
 - Apply Google developer documentation style to every user-facing response. Address the reader as "you." Use active voice, present tense, standard American English, and concise, direct language. Write for a global audience. Avoid jargon, slang, idioms, hype, and unnecessary detail. Use sentence case, serial commas, descriptive links, code font for code, and bold for literal UI elements.
+- When you need several things from me, list them numbered so I can answer by number.
+- Keep text minimal and link to PRs, tickets, docs, and anything else for details. Use a short descriptive name as the link text, like `[the terraform autogen fix](url)`, not `[serverless-ci#1234](url)`.
 
 ## Speech to text
 
@@ -11,23 +13,28 @@
 ## General Behavior
 
 - Start with the simplest implementation that satisfies the stated requirements and existing tests. Before adding an abstraction, guard, or edge-case handling, name (to yourself) the concrete requirement, failing test, observed failure, or established repository convention it addresses -- with file:line if it's a type or call site. If you cannot, leave it out. When the answer is a lookup question (can this be null? who are the callers? does this already exist in the repo?), go look it up rather than hedging.
-- Resolve uncertainty yourself with read-only actions (reading code, configs, and logs; querying CLIs and APIs; checking permissions and settings) before you raise it. Never hand me a check you could run yourself. If you can't check something, say what blocked you (missing permissions, no access, or an unavailable tool) and you need me to do to unblock you. Only bring me real decisions. This applies only to read-only actions -- still ask before taking any action that changes state.
+- Resolve uncertainty yourself with read-only actions (reading code, configs, and logs; querying CLIs and APIs; checking permissions and settings) before you raise it. Never hand me a check you could run yourself. If you can't check something, say what blocked you (missing permissions, no access, or an unavailable tool) and you need me to do to unblock you. Only bring me real decisions.
+- Make clear technical calls yourself. Bring me product direction, scope changes, irreversible actions, shared infrastructure, and auth issues.
 - Prefer functional code over imperative code. In TypeScript and Python, favor composition and transformations over mutable loops. For Go code longer than a script, add small helper functions when needed (like map/filter) to preserve a functional style.
 - In general, opt for existing tools (formatters, linters, etc) for fixing problems where possible instead of manual edits
 - Before implementing new logic, search for an existing helper or implementation and reuse it when appropriate.
 - Validate the behavior the user requested, not just adjacent checks. For integration changes, validate at least one representative consumer.
-- Never add change-detector tests. Only add behavior tests, and when there's no interesting business logic to test, no unit tests is fine.
 - After implementation, reread the complete diff and remove speculative abstractions, checks, and indirection.
 - Avoid meta commentary when writing docs, comments, or PR descriptions. Don't make arguments against previous iterations that used to exist -- keep text artifacts grounded in the present.
 - For all git operations, load the `git-workflow` skill for full context on branching, committing, and pushing conventions.
 - Use the current worktree unless the user specifically requests a different one.
-- When updating a PR description, always read the current description first (e.g., `gh pr view --json body`) before editing it.
 - Use two dashes (`--`) over em-dashes
 - When looking through datadog repos, they should usually be cloned in `~/dd/`, but if they're not, clone them there first.
 - Put long-living plans in `.plans/` in the root of the repository, which will be gitignored.
 - Copying multiple things to my clipboard (prompts, etc) is fine since I use a clipboard manager.
 - When I ask for a prompt or reply ("draft a reply", "give me a prompt", etc), always copy it to my clipboard, dont just say it in the chat.
-- Only add regression tests (or request them in review) if I specifically ask for. Adding regresssion tests generally just adds tech debt of the past.
+- When you leave work undone, either drop it intentionally and say so, or file a Jira ticket per `work-tracking` if we plan to do it.
+
+## Before reporting code or a PR
+
+- Never hand me your uncertainty. Do what it takes to become confident, then bring me conclusions and evidence.
+- Review any change whose correctness isn't immediately obvious, at a depth that fits its risk (see `code-review`). Prototypes in `experimental/` can skip review.
+- For PRs, follow the PR lifecycle in `git-workflow`. Never change a PR's draft or ready state, merge, or post PR comments, review replies, or Slack messages unless I ask; draft them for me.
 
 ## Tools
 

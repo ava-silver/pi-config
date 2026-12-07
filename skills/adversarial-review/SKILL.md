@@ -18,7 +18,7 @@ Stress-test the current change with two independent applications of the reposito
    - Make no edits and use only read-only git commands.
    - Spawn no subagents.
    - Use `ask_parent` instead of guessing when missing context or intent could materially change a finding. Investigate available sources first, then ask one focused question that states what remains unclear.
-4. When a reviewer asks a question, verify whether the code, standards, requirements, or conversation already answer it. Respond with `subagent_answer`. Use `ask_user` only when the answer requires the user's intent; then relay the answer to the reviewer. Do not answer from assumption.
+4. When a reviewer asks a question, verify whether the code, standards, requirements, or conversation already answer it. Respond with `subagent_message`. Use `ask_user` only when the answer requires the user's intent; then relay the answer to the reviewer. Do not answer from assumption.
 5. Add one emphasis to each review without narrowing the shared code-review rubric:
    - **Failure lens:** aggressively test logic, error paths, state transitions, security, compatibility, and operational behavior.
    - **Design lens:** aggressively test clarity, cohesion, duplication, boundaries, change risk, and whether tests expose behavior.

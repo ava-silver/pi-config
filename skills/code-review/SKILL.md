@@ -11,6 +11,10 @@ Review the change directly along two separate axes.
 2. For a git ref, verify it resolves and review `git diff <ref>...HEAD` plus `git log <ref>..HEAD --oneline`. Stop on an invalid ref or empty diff.
 3. For working-tree scope, include staged, unstaged, and untracked changes.
 
+## Running a review
+
+When you own a change, scale the review to its size and risk: self-review with this rubric for small changes, one reviewer subagent for larger ones, and two in parallel (one focused on failures, one on design) for risky or ambiguous ones. Pick reviewers from a different model family than the author, such as Sol, Neon, Sonnet, or Opus for the hardest reviews. Verify findings before you act on them.
+
 ## Sources
 
 Before reviewing, inspect relevant surrounding code and tests, then find:
@@ -47,8 +51,7 @@ Cite documented rules when present; otherwise show the recurring surrounding-cod
 - **Message Chains:** callers navigate deep object graphs. Hide the traversal behind a method on the owning object.
 - **Middle Man:** code mostly delegates without adding meaning. Remove it and call the real target directly.
 - **Refused Bequest:** a subtype ignores most inherited behavior. Replace inheritance with composition.
-- **Change-Detector Test:** a test fails when an implementation changes without showing that observable behavior regressed. Replace it with a test of concrete feature functionality, or remove it.
-- **Unnecessary Regression Test:** a test is added only because a bug was fixed, not because it documents required behavior. Remove it, and do not recommend one unless the user explicitly asks.
+- **Test Smells:** tests that break the `testing` skill, such as change-detector tests or unrequested regression tests. Rewrite them around required behavior, or remove them.
 
 Also flag tangled functions, weak boundaries, and opaque tests when extracting steps, moving responsibility, or rewriting tests around observable behavior would reduce concrete change risk.
 Label heuristic findings as maintainability judgements, not hard violations. Exclude personal taste and require a concrete readability, change-risk, or testability cost.

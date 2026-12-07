@@ -20,6 +20,6 @@ Find and fix failing CI jobs on the current branch.
 
 3. **Fix the code** — analyze the failure logs, identify root causes, and fix. Use existing project tools (formatters, linters) where possible.
 
-4. **Commit and push** — run: `git ac <what the fix was>` to commit (may need to run a second time if it fails due to pre-commit) and push using `gt ss`
+4. **Commit and push** — commit and push per the `git-workflow` skill. `git ac` may need a second run if pre-commit hooks fix files.
 
-5. **Repeat** — Continue this, polling every minute until CI is green on the PR
+5. **Repeat** — Wait on CI with `wait` (non-blocking) and repeat until CI is green on the PR.

@@ -1,6 +1,6 @@
 ---
 name: git-workflow
-description: Ava's git workflow at Datadog. Load BEFORE any git, gt, or gh pr command -- including commits, pushes, branches, PRs, syncing, or worktrees. Detects whether the repository uses Graphite and selects the correct commands.
+description: Ava's git workflow at Datadog. Load BEFORE any git, gt, or gh pr command -- including commits, pushes, branches, PRs, syncing, or worktrees -- and when reporting on a PR, requesting team review, or cleaning up after a merge. Detects whether the repository uses Graphite and selects the correct commands.
 user_invocable: false
 ---
 
@@ -71,8 +71,16 @@ Commit and branch messages describe intent, not the implementation detail. Keep 
 ## Key rules
 - In Graphite repositories, never use `git push` -- use `gt ss --no-edit -q`, and use `gt s` instead of `git pull`.
 - In non-Graphite repositories, never use `gt`; use normal Git commands, including `git push` when needed.
-- After creating a PR, update the description with `/pr-description`
+- After creating a PR, follow the PR lifecycle below.
 - Do not add Claude as a co-author to any commit
+
+## PR lifecycle
+
+Check the PR's current state (CI, draft or ready, merged, Slack, Jira) before you act on it; the user may have acted already. For Slack, search `from:me in:#channel` instead of asking.
+
+1. **Draft (agent):** open it as a draft. Show it to the user only after review (`code-review`), green or explained CI (`fix-ci`), a description with evidence (`pr-description`), and a final diff with nothing beyond the agreed change.
+2. **Ready (user, then agent):** after the user marks it ready, draft review requests for each owning team's channel as Slack drafts copied to the clipboard (`slack-message`), grouping related PRs.
+3. **Merged (user, then agent):** clean up test resources, worktrees, and branches; move Jira tickets to Done once all their PRs merge; update plans; and do, ticket, or drop every leftover item.
 
 ## Worktrees
 Live at `~/dd/{repo-name}.worktrees/{branch-name}/` (slashes → `-`).

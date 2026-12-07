@@ -10,7 +10,7 @@ allowed-tools: AskUserQuestion, Write, Read, Bash, WebFetch, mcp__plugin_slack_s
 Guides a full self-eval workflow: gather evidence → organize into themes → draft 4 questions → workshop.
 Note: self-eval is a regular reflection process -- not tied to promotion cycles.
 
-## Step 1: Ask upfront (all 3 in one AskUserQuestion call)
+## Step 1: Ask upfront (one `ask_user` call per question)
 
 **Role** -- "What's your current role/level?"
 - SE1 (Software Engineer 1)
@@ -37,7 +37,7 @@ Note: self-eval is a regular reflection process -- not tied to promotion cycles.
 
 Organize findings into themes: shipped features, cross-team work, mentorship, operational improvements, culture contributions. Present the themes and **ask if anything is missing before moving on.**
 
-Then ask via AskUserQuestion:
+Then ask via `ask_user`:
 
 **Impact numbers** -- "Do you have any concrete numbers that show impact? (e.g. adoption metrics, time saved, tickets closed, customers unblocked)"
 - "Yes, let me share some" -- "I'll paste numbers or metrics in the follow-up"
