@@ -2,7 +2,7 @@
  * Child side of the terminal backend. A pi started by the parent with
  * `PI_SUBAGENT_CHANNEL` reports its activity to the channel's events file
  * and takes the parent's messages, answers, and interrupts from its inbox.
- * It gets ask_parent instead of the subagent tools.
+ * It gets ask_parent instead of the subagent tools and ask_user.
  *
  * Parent messages reach the model wrapped in <parent_agent> tags. A run is
  * reported to the parent (RunStarted/RunSettled) only when a parent message
@@ -13,6 +13,7 @@
 import * as fs from "node:fs";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CHILD_EXCLUDED_TOOL_NAMES } from "../../shared/child-session.ts";
 import { sessionCost } from "../../shared/session-cost.ts";
 import { createParentQuestions } from "./ask-parent.ts";
 import { assistantText, type Emit, finalOutput, messageRole, translateActivity } from "./backends/pi-events.ts";
@@ -122,6 +123,8 @@ export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
 
   pi.on("session_start", (_event, context) => {
     ctx = context;
+    const excluded = new Set<string>(CHILD_EXCLUDED_TOOL_NAMES);
+    pi.setActiveTools(pi.getActiveTools().filter((name) => !excluded.has(name)));
     const messages = context.sessionManager
       .getBranch()
       .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));

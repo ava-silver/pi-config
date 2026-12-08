@@ -16,12 +16,13 @@ import type { SubagentEvent } from "./src/domain.ts";
 
 type Handler = (event: Record<string, unknown>, ctx: ExtensionContext) => unknown;
 
-function fakeChild(parentPid = process.pid) {
+function fakeChild(parentPid = process.pid, initialTools = ["read", "bash"]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "child-test-"));
   fs.writeFileSync(channelPaths(dir).parentPid, String(parentPid));
   const handlers = new Map<string, Handler[]>();
   const sent: string[] = [];
   const calls: string[] = [];
+  let activeTools = initialTools;
   const ctx = {
     model: undefined,
     sessionManager: { getSessionFile: () => "/tmp/s.jsonl", getBranch: () => [], getEntries: () => [] },
@@ -39,6 +40,10 @@ function fakeChild(parentPid = process.pid) {
   const pi = {
     on: (type: string, handler: Handler) => handlers.set(type, [...(handlers.get(type) ?? []), handler]),
     registerTool: () => {},
+    getActiveTools: () => activeTools,
+    setActiveTools: (names: string[]) => {
+      activeTools = names;
+    },
     sendUserMessage: (text: string) => {
       sent.push(text);
       fire("input", { text, source: "extension" });
@@ -76,6 +81,7 @@ function fakeChild(parentPid = process.pid) {
     paths,
     sent,
     calls,
+    activeTools: () => activeTools,
     events,
     replies,
     fire,
@@ -90,6 +96,15 @@ function fakeChild(parentPid = process.pid) {
 
 const runEvents = (events: SubagentEvent[]) =>
   events.filter((event) => event._tag === "RunStarted" || event._tag === "RunSettled");
+
+test("the child cannot ask the user directly or spawn subagents", () => {
+  const child = fakeChild(process.pid, ["read", "ask_user", "subagent_spawn", "ask_parent"]);
+  try {
+    assert.deepEqual(child.activeTools(), ["read", "ask_parent"]);
+  } finally {
+    child.dispose();
+  }
+});
 
 test("a turn the user starts in the child is not reported to the parent as a run", () => {
   const child = fakeChild();
