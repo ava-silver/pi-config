@@ -34,3 +34,5 @@ Write like Ava texting a teammate: lowercase, casual, and link-first. The messag
 ```text
 :headsup: the [lambda layer automation flow](url) is now done! this makes [adding a new runtime](url) pretty much self-service. i'll present on it tomorrow in the sync
 ```
+
+- "The team channel" is `#serverless-onboarding-and-enablement-eng`.

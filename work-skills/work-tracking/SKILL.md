@@ -11,6 +11,7 @@ The Jira ticket is the spec and source of truth for the work. Agents build from 
 ## When work needs a ticket
 
 - Small fixes and chores need no ticket. Use a chore branch and a PR.
+- Tech debt tickets go under the SVLS epic [SVLS-7286](https://datadoghq.atlassian.net/browse/SVLS-7286) ("ONE Non-OKR / Tech Debt") unless the user names another parent.
 - Create tickets only when the user asks. Raise out-of-scope findings, follow-ups, and ideas in chat instead.
 
 ## What a ticket contains
@@ -37,7 +38,7 @@ The spec can change. When a decision changes the scope, approach, or acceptance 
 
 ## acli
 
-For write commands, ask for confirmation when the user has not already requested the change, then pass `--yes`. Pass descriptions with `--description-file`. Use `--json` for structured output and `acli jira workitem create --generate-json` when you must set custom fields (put them in `additionalAttributes`). If a command reports an authentication error, run `acli auth login` and retry.
+For write commands, ask for confirmation when the user has not already requested the change, then pass `--yes`. Pass descriptions with `--description-file`. `create` has no `--yes` flag. `edit` cannot set custom fields, so create with `acli jira workitem create --from-json` to set the team (`additionalAttributes: {"customfield_15831": {"id": "22498"}}`); it needs an ADF `description`. Use `--json` for structured output. If a command reports an authentication error, run `acli auth login` and retry.
 
 Return ticket URLs as `https://datadoghq.atlassian.net/browse/<KEY>`.
 
@@ -51,6 +52,10 @@ Return ticket URLs as `https://datadoghq.atlassian.net/browse/<KEY>`.
 | Priority | Omit entirely |
 | Assignee | Leave blank unless requested |
 | Parent (epic) | Always required -- ask if not provided |
+
+### Team channel
+
+"The team channel" means `#serverless-onboarding-and-enablement-eng` in Slack, the channel for Serverless Onboarding & Enablement. Campaign results post to `#serverless-campaigns`.
 
 ### Team IDs (`customfield_15831`)
 

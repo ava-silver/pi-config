@@ -19,6 +19,8 @@ import { Type } from "typebox";
 
 export const TOOL_NAME = "compact_context";
 export const MIN_CONTEXT_TOKENS = 100_000;
+/** After MIN_CONTEXT_TOKENS, tool results report context size again each time it grows by this much. */
+export const CONTEXT_NOTICE_STEP = 50_000;
 
 export const RESUME_MESSAGE =
   'You compacted your context with compact_context; the summary above replaces the earlier conversation. To recover exact details from before the compaction, use session_search, then session_read with session: "current" and from=<entry>.';
@@ -66,6 +68,8 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
   return (pi: ExtensionAPI) => {
     const pending = new Map<string, Request>();
     let afterReply: Request | undefined;
+    // The model can't see its context size, so tell it when compact_context becomes available and as it grows.
+    let noticedStep = -1;
 
     const compact = async (
       event: BoundaryState,
@@ -115,7 +119,7 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
     pi.registerTool({
       name: TOOL_NAME,
       label: "Compact context",
-      description: `Replace your conversation history with a summary so later turns run on a smaller context. It keeps roughly the last ${DEFAULT_COMPACTION_SETTINGS.keepRecentTokens.toLocaleString("en-US")} tokens verbatim. It is refused below ${MIN_CONTEXT_TOKENS.toLocaleString("en-US")} context tokens. Each call costs one summarization request.`,
+      description: `Replace your conversation history with a summary so later turns run on a smaller context. It keeps roughly the last ${DEFAULT_COMPACTION_SETTINGS.keepRecentTokens.toLocaleString("en-US")} tokens verbatim. It is refused below ${MIN_CONTEXT_TOKENS.toLocaleString("en-US")} context tokens; tool results report your context size once it passes that. Each call costs one summarization request.`,
       promptSnippet: "Compact your own context at a natural stopping point",
       promptGuidelines: [
         "Use compact_context when you finish a phase of work and the next phase needs little of the earlier detail, especially right before a long wait on CI, deployments, or subagents. Do not use it in the middle of a task whose exact earlier output you still need.",
@@ -147,6 +151,21 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
         pending.set(toolCallId, { instructions: params.instructions, timing });
         return { content: text(ACCEPTED[timing]), details: undefined };
       },
+    });
+
+    pi.on("tool_result", (event, ctx) => {
+      const usage = ctx.getContextUsage();
+      if (usage?.tokens == null) return;
+      const step =
+        usage.tokens < MIN_CONTEXT_TOKENS ? -1 : Math.floor((usage.tokens - MIN_CONTEXT_TOKENS) / CONTEXT_NOTICE_STEP);
+      const notify = step > noticedStep;
+      noticedStep = step;
+      if (!notify) return;
+      const notice = `Context: ${usage.tokens.toLocaleString("en-US")} of ${usage.contextWindow.toLocaleString("en-US")} tokens.`;
+      return {
+        content: [...event.content, ...text(notice)],
+        ...(event.structuredContent !== undefined && { structuredContent: event.structuredContent }),
+      };
     });
 
     pi.on("turn_end", async (event, ctx) => {

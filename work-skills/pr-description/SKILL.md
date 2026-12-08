@@ -31,6 +31,6 @@ Follow the repository's PR template when one exists, and merge these sections in
 <!-- what makes reverting hard, and what else the change could affect -->
 ```
 
-Evidence is required. If nothing beyond CI has validated the change, validate it now. If you can't, ask the user how (if it isnt already obvious) before publishing.
+Evidence is required: a real run of the changed behavior through a representative consumer, such as a deployed function, a CLI invocation, an end-to-end test, or a screenshot of the UI. Unit tests, lint, and CI alone are not evidence. If you can't produce it, ask the user how before publishing.
 
 Write the body to a temp file and pass it with `gh pr edit --body-file`. Read the current body first if the PR already has one.

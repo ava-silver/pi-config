@@ -25,7 +25,7 @@ function setup(summarize: Summarize = async () => ({ text: "the summary", usage 
   createSelfCompact(() => summarize)(pi);
 
   const ctx = (tokens: number | null) => ({
-    getContextUsage: () => ({ tokens }),
+    getContextUsage: () => ({ tokens, contextWindow: 1_000_000 }),
     ui: { setWorkingMessage: () => {} },
   });
   const callTool = (id: string, tokens: number | null, instructions?: string, timing?: "now" | "after_reply") =>
@@ -54,8 +54,25 @@ function setup(summarize: Summarize = async () => ({ text: "the summary", usage 
     await handlers.get("agent_settled")!({ type: "agent_settled", aborted: outcome === "aborted" }, ctx(null));
     return result;
   };
-  return { callTool, endTurn, settle };
+  const toolResult = async (tokens: number) => {
+    const result = (await handlers.get("tool_result")!({ content: [{ type: "text", text: "out" }] }, ctx(tokens))) as
+      | { content: { text: string }[] }
+      | undefined;
+    return result?.content.map((block) => block.text);
+  };
+  return { callTool, endTurn, settle, toolResult };
 }
+
+test("tool results report context size from 100k tokens and every 50k after", async () => {
+  const { toolResult } = setup();
+  const notice = (tokens: string) => ["out", `Context: ${tokens} of 1,000,000 tokens.`];
+  assert.equal(await toolResult(99_999), undefined);
+  assert.deepEqual(await toolResult(100_000), notice("100,000"));
+  assert.equal(await toolResult(149_999), undefined);
+  assert.deepEqual(await toolResult(260_000), notice("260,000"));
+  assert.equal(await toolResult(40_000), undefined);
+  assert.deepEqual(await toolResult(120_000), notice("120,000"));
+});
 
 test("compaction is refused below 100k context tokens", async () => {
   const { callTool, endTurn } = setup();
