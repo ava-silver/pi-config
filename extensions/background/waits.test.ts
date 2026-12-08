@@ -125,14 +125,16 @@ interface SentMessage {
   options: { deliverAs: string; triggerTurn: boolean };
 }
 
-const setup = (options = { backgroundAvailable: true }) => {
-  const handlers = new Map<string, (event: unknown) => unknown>();
+const sessionCtx = { sessionManager: { getSessionId: () => "session-1" } };
+
+const setup = (options = { backgroundAvailable: true }, startReason?: string) => {
+  const handlers = new Map<string, (event: unknown, ctx?: unknown) => unknown>();
   const tools = new Map<string, ToolDefinition>();
   const messages: SentMessage[] = [];
   const hub = new BackgroundHub();
   const tasks = new BackgroundTasks();
   const pi = {
-    on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
+    on: (name: string, handler: (event: unknown, ctx?: unknown) => unknown) => handlers.set(name, handler),
     registerTool: (definition: ToolDefinition) => tools.set(definition.name, definition),
     sendMessage: (message: SentMessage["message"], sendOptions: SentMessage["options"]) =>
       messages.push({ message, options: sendOptions }),
@@ -140,7 +142,7 @@ const setup = (options = { backgroundAvailable: true }) => {
   } as unknown as ExtensionAPI;
   setupWaits(pi, hub, tasks, options);
   setupTasks(pi, tasks);
-  handlers.get("session_start")?.({});
+  handlers.get("session_start")?.({ reason: startReason }, sessionCtx);
   const call = (name: string, params: Record<string, unknown>, ctx: { hasUI: boolean }, signal?: AbortSignal) =>
     tools.get(name)!.execute("call", params, signal, undefined, {
       cwd: process.cwd(),
@@ -151,6 +153,7 @@ const setup = (options = { backgroundAvailable: true }) => {
   return {
     handlers,
     hub,
+    tasks,
     messages,
     call,
     run,
@@ -256,4 +259,48 @@ test("without a timeout a command keeps polling until it succeeds", async () => 
   });
   assert.equal(result.outcome, "met");
   assert.equal(result.checks, 21);
+});
+
+test("a background wait survives /reload with its ID and deadline", async () => {
+  const before = setup();
+  await before.call("wait", { timeout_seconds: 1, title: "deploy", blocking: false }, { hasUI: true });
+  await delay(500);
+  before.handlers.get("session_shutdown")?.({ reason: "reload" }, sessionCtx);
+  const reloadedAt = Date.now();
+  const after = setup(undefined, "reload");
+
+  assert.equal(after.hub.hasAnyItems(), true);
+  while (after.messages.length === 0) await delay(20);
+  assert.ok(Date.now() - reloadedAt < 900, "the restored wait keeps its original deadline");
+  assert.match(after.messages[0]!.message.content, /Wait w-1 "deploy" finished\.\nWaited 1s\./);
+  assert.equal(before.messages.length, 0);
+  const next = await after.call("wait", { blocking: false }, { hasUI: true });
+  assert.match(text(next), /Started wait w-2/);
+  await after.call("background_tasks", { action: "cancel", ids: ["w-2"] }, { hasUI: true });
+});
+
+test("quitting does not carry background waits into the next session", async () => {
+  const before = setup();
+  await before.call("wait", { timeout_seconds: 1, blocking: false }, { hasUI: true });
+  before.handlers.get("session_shutdown")?.({ reason: "quit" }, sessionCtx);
+  const after = setup(undefined, "reload");
+  assert.equal(after.hub.hasAnyItems(), false);
+});
+
+test("a wait on a task that did not survive /reload reports why it stopped", async () => {
+  const before = setup();
+  before.tasks.register("shells", {
+    name: "shell",
+    has: (id) => id === "tr-1",
+    list: () => [],
+    cancel: async () => [],
+    settle: () => new Promise(() => {}),
+    snapshot: async () => ({ text: "", pending: ["tr-1"] }),
+  });
+  await before.call("wait", { ids: ["tr-1"], blocking: false }, { hasUI: true });
+  before.handlers.get("session_shutdown")?.({ reason: "reload" }, sessionCtx);
+  const after = setup(undefined, "reload");
+
+  assert.equal(after.hub.hasAnyItems(), false);
+  assert.match(after.messages[0]!.message.content, /Wait w-1 stopped at \/reload: Unknown task id\(s\): tr-1/);
 });

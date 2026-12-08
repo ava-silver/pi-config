@@ -2,8 +2,9 @@
 // background tasks (subagents, shells, waits) settle, without spending a model turn per check.
 // A wait blocks by default and a steering message ends it early. With `blocking: false` in an
 // interactive session it runs in the background, shows in the background picker, and wakes the
-// agent with its result. Terminal subagents and non-interactive runs always block. The first long
-// `sleep` in a bash call each session gets a tip pointing to the tool.
+// agent with its result. Terminal subagents and non-interactive runs always block. Background waits
+// survive /reload: they restart with the same ID and deadline. The first long `sleep` in a bash
+// call each session gets a tip pointing to the tool.
 
 import {
   DEFAULT_MAX_BYTES,
@@ -15,7 +16,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { setTimeout as delay } from "node:timers/promises";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { registerTransientSegment } from "../shared/footer-segments.ts";
 import type { BackgroundHub } from "./src/hub.ts";
 import { TASK_SECTION_SEPARATOR, untilAborted, type BackgroundTasks, type TaskKind } from "./src/tasks.ts";
@@ -90,6 +91,8 @@ export interface WaitOptions {
   timeoutMs?: number | undefined;
   /** Cancels the wait with an error. */
   signal?: AbortSignal | undefined;
+  /** When the wait began, if before this call; elapsed time and the timeout count from it. */
+  startedAt?: number | undefined;
   /** Ends the wait early with the `interrupted` outcome. */
   interrupt: AbortSignal;
   onCheck?: ((result: CheckResult, checks: number) => void) | undefined;
@@ -111,12 +114,12 @@ async function pause(ms: number | undefined, interrupt: AbortSignal, signal?: Ab
 
 export async function waitFor(options: WaitOptions): Promise<WaitResult> {
   const { check, until, intervalMs, timeoutMs, signal, interrupt, onCheck } = options;
-  const start = Date.now();
+  const start = options.startedAt ?? Date.now();
   const elapsedMs = () => Date.now() - start;
   const remaining = () => (timeoutMs === undefined ? Infinity : timeoutMs - elapsedMs());
 
   if (!check) {
-    const finished = await pause(timeoutMs, interrupt, signal);
+    const finished = await pause(timeoutMs === undefined ? undefined : Math.max(0, remaining()), interrupt, signal);
     return { outcome: finished ? "met" : "interrupted", checks: 0, elapsedMs: elapsedMs() };
   }
 
@@ -175,10 +178,29 @@ const toMs = (seconds: number, min: number) => Math.min(MAX_TIMER_MS, Math.max(m
 
 const WAIT_RESULT_MESSAGE = "wait-result";
 
+/** Background waits handed from an extension instance to its replacement across /reload, by session ID. */
+interface ReloadedWaits {
+  nextId: number;
+  waits: Array<Pick<BackgroundWait, "id" | "startedAt" | "params" | "cwd">>;
+}
+const RELOAD_KEY = Symbol.for("ava.pi.background.waits.reload");
+const reloadedWaits = (): Map<string, ReloadedWaits> => {
+  const globals = globalThis as typeof globalThis & { [RELOAD_KEY]?: Map<string, ReloadedWaits> };
+  return (globals[RELOAD_KEY] ??= new Map());
+};
+const takeReloadedWaits = (sessionId: string) => {
+  const reloaded = reloadedWaits().get(sessionId);
+  reloadedWaits().delete(sessionId);
+  return reloaded;
+};
+
 interface BackgroundWait {
   id: string;
   title: string;
   startedAt: number;
+  /** The tool call that started it, to restart it after /reload. */
+  params: WaitParams;
+  cwd: string;
   controller: AbortController;
   checks: number;
   last?: CheckResult;
@@ -234,6 +256,8 @@ const WaitParameters = Type.Object({
   ),
 });
 
+type WaitParams = Static<typeof WaitParameters>;
+
 interface WaitPlan {
   check: WaitOptions["check"];
   until: RegExp | undefined;
@@ -278,6 +302,7 @@ function planWait(
 
 interface WaitControl {
   signal?: AbortSignal | undefined;
+  startedAt?: number | undefined;
   /** Ends the wait early with an `interrupted` outcome. */
   interrupt: AbortSignal;
   onCheck?: ((result: CheckResult, checks: number) => void) | undefined;
@@ -306,8 +331,8 @@ const commandPlanJob = (plan: WaitPlan, title: string | undefined, command: stri
     command?.slice(0, 60) ||
     (plan.timeoutMs === undefined ? "open-ended wait" : `${formatDuration(plan.timeoutMs)} delay`),
   until: timeoutLabel(plan.timeoutMs),
-  async run({ signal, interrupt, onCheck }) {
-    const result = await waitFor({ ...plan, signal, interrupt, onCheck });
+  async run({ signal, startedAt, interrupt, onCheck }) {
+    const result = await waitFor({ ...plan, signal, startedAt, interrupt, onCheck });
     return {
       text: summarize(result),
       outcome: result.outcome,
@@ -319,8 +344,9 @@ const commandPlanJob = (plan: WaitPlan, title: string | undefined, command: stri
 const tasksJob = (tasks: BackgroundTasks, ids: string[], title: string, timeoutMs: number | undefined): WaitJob => ({
   title,
   until: `${ids.join(", ")} settle; ${timeoutLabel(timeoutMs)}`,
-  async run({ signal, interrupt, onProgress }) {
-    const stop = AbortSignal.any([interrupt, ...(timeoutMs === undefined ? [] : [AbortSignal.timeout(timeoutMs)])]);
+  async run({ signal, startedAt = Date.now(), interrupt, onProgress }) {
+    const remainingMs = timeoutMs === undefined ? undefined : Math.max(0, timeoutMs - (Date.now() - startedAt));
+    const stop = AbortSignal.any([interrupt, ...(remainingMs === undefined ? [] : [AbortSignal.timeout(remainingMs)])]);
     const { text, pending } = await tasks.settle(ids, {
       signal: signal ?? new AbortController().signal,
       stop,
@@ -337,6 +363,31 @@ const tasksJob = (tasks: BackgroundTasks, ids: string[], title: string, timeoutM
     };
   },
 });
+
+/** Wake the agent with a background wait's result. */
+function sendWaitResult(pi: ExtensionAPI, content: string, details: { id: string; title?: string; outcome: string }) {
+  pi.sendMessage(
+    { customType: WAIT_RESULT_MESSAGE, content, display: true, details },
+    { deliverAs: "followUp", triggerTurn: true },
+  );
+}
+
+function jobFor(
+  tasks: BackgroundTasks,
+  shell: ReturnType<typeof createLocalBashOperations>,
+  params: WaitParams,
+  cwd: string,
+): WaitJob {
+  const title = params.title?.trim();
+  return params.ids
+    ? tasksJob(
+        tasks,
+        tasks.group(params.ids).flatMap((group) => group.ids),
+        title || `Wait for ${params.ids.join(", ").slice(0, 50)}`,
+        params.timeout_seconds === undefined ? undefined : toMs(params.timeout_seconds, 1),
+      )
+    : commandPlanJob(planWait(params, cwd, shell), title, params.command);
+}
 
 /**
  * Register the `wait` tool. Terminal subagents pass `backgroundAvailable: false`: the parent only
@@ -420,8 +471,21 @@ export function setupWaits(
   };
   tasks.register("waits", taskKind);
 
-  pi.on("session_start", () => {
+  pi.on("session_start", (event, ctx) => {
     tipShown = false;
+    const reloaded = event.reason === "reload" ? takeReloadedWaits(ctx.sessionManager.getSessionId()) : undefined;
+    if (reloaded) {
+      nextId = Math.max(nextId, reloaded.nextId);
+      for (const wait of reloaded.waits) {
+        try {
+          startBackgroundWait(jobFor(tasks, shell, wait.params, wait.cwd), wait);
+        } catch (error) {
+          // For example, a shell it waited on did not survive the reload.
+          const reason = error instanceof Error ? error.message : String(error);
+          sendWaitResult(pi, `Wait ${wait.id} stopped at /reload: ${reason}`, { id: wait.id, outcome: "error" });
+        }
+      }
+    }
     unregisterProvider?.();
     unregisterProvider = background.registerProvider("waits", {
       label: "Waits",
@@ -448,9 +512,14 @@ export function setupWaits(
       },
     });
   });
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", (event, ctx) => {
     unregisterProvider?.();
     unregisterProvider = undefined;
+    if (event.reason === "reload" && waits.size > 0)
+      reloadedWaits().set(ctx.sessionManager.getSessionId(), {
+        nextId,
+        waits: [...waits.values()].map(({ id, startedAt, params, cwd }) => ({ id, startedAt, params, cwd })),
+      });
     for (const id of [...waits.keys()]) cancel(id);
     listeners.clear();
   });
@@ -466,12 +535,17 @@ export function setupWaits(
     for (const controller of interrupts) controller.abort();
   });
 
-  const startBackgroundWait = (job: WaitJob) => {
+  const startBackgroundWait = (
+    job: WaitJob,
+    started: Pick<BackgroundWait, "params" | "cwd"> & Partial<Pick<BackgroundWait, "id" | "startedAt">>,
+  ) => {
     const { promise: done, resolve: finish } = Promise.withResolvers<string>();
     const wait: BackgroundWait = {
-      id: `w-${nextId++}`,
+      id: started.id ?? `w-${nextId++}`,
       title: job.title,
-      startedAt: Date.now(),
+      startedAt: started.startedAt ?? Date.now(),
+      params: started.params,
+      cwd: started.cwd,
       controller: new AbortController(),
       checks: 0,
       done,
@@ -487,19 +561,16 @@ export function setupWaits(
         consumed.set(wait.id, section);
         return;
       }
-      pi.sendMessage(
-        {
-          customType: WAIT_RESULT_MESSAGE,
-          content: `Wait ${wait.id} "${wait.title}" finished.\n${content}`,
-          display: true,
-          details: { id: wait.id, title: wait.title, outcome },
-        },
-        { deliverAs: "followUp", triggerTurn: true },
-      );
+      sendWaitResult(pi, `Wait ${wait.id} "${wait.title}" finished.\n${content}`, {
+        id: wait.id,
+        title: wait.title,
+        outcome,
+      });
     };
     void job
       .run({
         signal: wait.controller.signal,
+        startedAt: wait.startedAt,
         interrupt: new AbortController().signal,
         onCheck: (last, checks) => {
           wait.last = last;
@@ -538,18 +609,10 @@ export function setupWaits(
         throw new Error(
           'until and interval_seconds apply only with command. To watch a shell\'s output, poll its log: command: "rg -q Listening <log path>".',
         );
-      const title = params.title?.trim();
-      const job = params.ids
-        ? tasksJob(
-            tasks,
-            tasks.group(params.ids).flatMap((group) => group.ids),
-            title || `Wait for ${params.ids.join(", ").slice(0, 50)}`,
-            params.timeout_seconds === undefined ? undefined : toMs(params.timeout_seconds, 1),
-          )
-        : commandPlanJob(planWait(params, ctx.cwd, shell), title, params.command);
+      const job = jobFor(tasks, shell, params, ctx.cwd);
 
       if (runsInBackground(ctx, params.blocking)) {
-        const wait = startBackgroundWait(job);
+        const wait = startBackgroundWait(job, { params, cwd: ctx.cwd });
         return {
           content: [
             {
