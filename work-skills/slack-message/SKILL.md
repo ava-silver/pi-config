@@ -10,7 +10,7 @@ Write like Ava texting a teammate: lowercase, casual, and link-first. The messag
 ## Voice
 
 - Write in lowercase, including the first word and tool or cloud names (azure, gcp, cloud run, dotnet). Keep acronyms uppercase (PR, RFC, CI, APM).
-- Write the way people talk, with contractions and casual words: yall, lol, idk, afaik, imo, lmk, ty, nw. Don't use "cool" -- use "would yall be good with X" or "does X sound good?" instead.
+- Write the way people talk, with contractions and casual words: yall, lol, idk, afaik, imo, lmk, ty, nw. Don't use "cool" -- if asking for consensus, use "good" instead, like "does X sound good?".
 - Put asides in parentheses or after `--`.
 - Use emoji where Ava does: `:turtle-wave:` to open a new thread or an ask in a channel (never `:wave:`), `:headsup:` for announcements, and `:pr:` before a PR link.
 
