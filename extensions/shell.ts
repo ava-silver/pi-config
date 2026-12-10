@@ -14,9 +14,12 @@ import { killProcessTree } from "./shared/process-tree.ts";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGKILL"] as const;
 const TIMEOUT_ESCALATION_DELAY_MS = 5_000;
-const ZSH_ALIAS_INIT = '[[ ! -r "$HOME/.zsh_aliases" ]] || source "$HOME/.zsh_aliases"';
+const ZSH_ALIAS_INIT = [
+  '[[ ! -r "${ZDOTDIR:-$HOME}/.zshrc" ]] || source "${ZDOTDIR:-$HOME}/.zshrc" >/dev/null 2>&1',
+  '[[ ! -r "$HOME/.zsh_aliases" ]] || source "$HOME/.zsh_aliases" >/dev/null 2>&1',
+].join("; ");
 
-function withZshAliases(command: string): string {
+export function withZshAliases(command: string): string {
   const quotedCommand = `'${command.replaceAll("'", "'\\''")}'`;
   return `${ZSH_ALIAS_INIT}; eval -- ${quotedCommand}`;
 }
@@ -117,7 +120,7 @@ function createEscalatingOperations(
       if (signal?.aborted) throw new Error("aborted");
 
       const shell = getShellConfig(shellPath);
-      const commandFromStdin = shell.commandTransport === "stdin";
+      const commandFromStdin = !loadZshAliases && shell.commandTransport === "stdin";
       const args = loadZshAliases
         ? ["-c", withZshAliases(command)]
         : commandFromStdin
@@ -203,7 +206,8 @@ function createEscalatingOperations(
 export default function (pi: ExtensionAPI): void {
   const running = new Set<RunningProcess>();
   const agentOperations = createEscalatingOperations(running);
-  const userOperations = createEscalatingOperations(running, resolveZshPath(), true);
+  const zshPath = resolveZshPath();
+  const userOperations = createEscalatingOperations(running, zshPath, Boolean(zshPath));
 
   const unsubscribe = pi.events.on("shell-signal-escalation:escape", (data) => {
     const request = data as EscapeEscalationRequest;
