@@ -11,21 +11,21 @@
   },
   "dependencies": {
     "acorn": "8.19.0",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "js-tiktoken": "^1.0.21",
     "pi-web-access": "0.48.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
     "@earendil-works/pi-server": "1.1.0",
-    "@earendil-works/pi-tui": "1.8.0",
-    "@effect/tsgo": "0.74.4",
-    "@oxlint/plugins": "1.96.0",
+    "@earendil-works/pi-tui": "1.9.0",
+    "@effect/tsgo": "0.76.2",
+    "@oxlint/plugins": "1.97.0",
     "@types/node": "26.6.11",
-    "oxlint": "1.96.0",
+    "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
-    "typebox": "1.4.7",
+    "typebox": "1.4.8",
     "typescript": "7.0.2"
   },
   "peerDependencies": {
