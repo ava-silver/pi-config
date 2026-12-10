@@ -421,7 +421,12 @@ function decorateLine(line: string, palette: Palette, open: string, close: strin
     (state, part, index) => {
       if (index % 2 === 1) {
         // Pi's inline code color ends with a foreground reset; restore surrounding bold color.
-        return { text: state.text + (state.inBold ? `${part}${open}` : part), inBold: state.inBold };
+        // Restoring bold before `](` would leave `[38;2;…m](url)`, which markdown parses as a link.
+        const closesLinkLabel = parts[index + 1]?.startsWith("](");
+        return {
+          text: state.text + (state.inBold && !closesLinkLabel ? `${part}${open}` : part),
+          inBold: state.inBold,
+        };
       }
       const next = decorateProsePart(part, palette, open, close, state.inBold);
       return { text: state.text + next.text, inBold: next.inBold };

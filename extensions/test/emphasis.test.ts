@@ -123,6 +123,12 @@ test("fenced code, inline code, and escaped markers stay untouched", () => {
   assert.equal(plain("\\*\\*not bold\\*\\*"), "\\*\\*not bold\\*\\*");
 });
 
+test("bold link labels with inline code do not leave ANSI before the link target", () => {
+  const markdown = "**[PR `#2679`](https://example.com/pull/2679)** (`5ac09e080`)";
+  assert.doesNotMatch(decorate(markdown, palette), /m\]\(/);
+  assert.equal(plain(markdown), "**<mdLink>[PR `#2679`](https://example.com/pull/2679)</>** (`5ac09e080`)");
+});
+
 test("arrows, checks, crosses, and icon toggle work", () => {
   assert.equal(plain("a → b ✓ c ✗"), "a <accent>→</> b <success>✓</> c <error>✗</>");
 
