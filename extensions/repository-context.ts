@@ -162,23 +162,9 @@ async function commandOutput(pi: ExtensionAPI, command: string, args: string[]):
   }
 }
 
-function githubAuthHost(organization: string): string {
-  return ["ddoghq", "ddoghq-sandbox", "ava-silver_ddog"].includes(organization.toLowerCase())
-    ? "ddoghq.github.com"
-    : "github.com";
-}
-
 async function loadGitHubVisibility(pi: ExtensionAPI, context: RepositoryContext): Promise<RepositoryVisibility> {
   if (offline()) return "unknown";
-  const output = await commandOutput(pi, "env", [
-    `GH_HOST=${githubAuthHost(context.organization)}`,
-    "gh",
-    "repo",
-    "view",
-    context.url,
-    "--json",
-    "visibility",
-  ]);
+  const output = await commandOutput(pi, "gh", ["repo", "view", context.url, "--json", "visibility"]);
   if (!output) return "unknown";
 
   try {
@@ -241,11 +227,7 @@ export function buildRepositoryPrompt(context: RepositoryContext): string {
       : `- CI:\n${context.ci
           .map((location) => `  - ${ciLabel(location.provider)}: ${location.project} (${location.url})`)
           .join("\n")}`;
-  const authHost = githubAuthHost(context.organization);
-  const authGuidance =
-    authHost === "github.com"
-      ? `Use \`gh\` with the GitHub authentication for ${context.organization}.`
-      : `Use \`gh\` with the ${context.organization} authentication by setting \`GH_HOST=${authHost}\`.`;
+  const authGuidance = `Use \`gh\` from the repository so the shim selects the GitHub authentication for ${context.organization}.`;
   const gitLabProject = context.ci.find((location) => location.provider === "gitlab")?.project;
   const gitLabGuidance = gitLabProject
     ? ` For GitLab CI commands, pass \`--repo ${gitLabProject}\` because GitLab is only the CI mirror and the Git remote points to GitHub.`

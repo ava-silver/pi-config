@@ -95,4 +95,12 @@ test("builds GitHub repository and GitLab mirror guidance", () => {
   assert.match(prompt, /GitLab CI: DataDog\/example/);
   assert.match(prompt, /authentication for DataDog/);
   assert.match(prompt, /--repo DataDog\/example/);
+
+  const ddogPrompt = buildRepositoryPrompt({
+    ...context,
+    organization: "ddoghq",
+    url: "https://github.com/ddoghq/example",
+  });
+  assert.doesNotMatch(ddogPrompt, /GH_HOST/);
+  assert.match(ddogPrompt, /authentication for ddoghq/);
 });
