@@ -10,6 +10,8 @@ const theme: ThemeLike = {
   getBgAnsi: (color) => `\x1b[48;bg-${color}m`,
 };
 const palette = createPalette(theme);
+// Real themes color with ANSI, whose `[` can be misread as a link bracket in Markdown source.
+const ansiPalette = createPalette({ ...theme, fg: (_color, text) => `\x1b[38;2;1;2;3m${text}\x1b[39m` });
 const plain = (text: string) =>
   decorate(text, palette)
     .replace(/\x1b\[[0-9;a-zA-Z-]*m/g, "")
@@ -125,8 +127,117 @@ test("fenced code, inline code, and escaped markers stay untouched", () => {
 
 test("bold link labels with inline code do not leave ANSI before the link target", () => {
   const markdown = "**[PR `#2679`](https://example.com/pull/2679)** (`5ac09e080`)";
-  assert.doesNotMatch(decorate(markdown, palette), /m\]\(/);
-  assert.equal(plain(markdown), "**<mdLink>[PR `#2679`](https://example.com/pull/2679)</>** (`5ac09e080`)");
+  assert.equal(
+    decorate(markdown, ansiPalette),
+    "**\x1b[38;2;1;2;3m[PR `#2679`](https://example.com/pull/2679)\x1b[39m** (`5ac09e080`)",
+  );
+});
+
+test("decoration never changes how Markdown parses bold, inline code, and links", () => {
+  // Decoration edits Markdown source, so injected ANSI must never alter the parse. Compare the visible
+  // rendering of every short combination of these fragments before and after decoration.
+  const identity = (text: string) => text;
+  const mdTheme: MarkdownTheme = {
+    heading: identity,
+    link: identity,
+    linkUrl: identity,
+    code: (text) => `\x1b[36m${text}\x1b[39m`,
+    codeBlock: identity,
+    codeBlockBorder: identity,
+    quote: identity,
+    quoteBorder: identity,
+    hr: identity,
+    listBullet: identity,
+    bold: (text) => `\x1b[1m${text}\x1b[22m`,
+    italic: identity,
+    strikethrough: identity,
+    underline: identity,
+  };
+  const visible = (markdown: string) =>
+    new Markdown(markdown, 0, 0, mdTheme)
+      .render(200)
+      .map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd())
+      .join("\n");
+  // Well-formed inline units nested up to `depth`: text, code, links, and bold wrapping a sequence of units.
+  const units = (depth: number): string[] => {
+    const leaves = ["word", "`a_b`", "(`c`)"];
+    if (depth === 0) return leaves;
+    const inner = units(depth - 1);
+    const seqs = inner.flatMap((x) => [x, ...inner.map((y) => `${x} ${y}`)]);
+    return [...leaves, ...seqs.map((x) => `**${x}**`), ...seqs.map((x) => `[${x}](https://example.com)`)];
+  };
+  const inputs = [...new Set(units(2).flatMap((x) => [x, `- ${x}`, `**Applied** ${x} done`, `${x} ${x}`]))];
+
+  const mismatches = inputs.filter((markdown) => visible(decorate(markdown, ansiPalette)) !== visible(markdown));
+  assert.deepEqual(mismatches.slice(0, 5), []);
+});
+
+test("decorations inside link labels never leak ANSI into Markdown parsing", () => {
+  const identity = (text: string) => text;
+  const mdTheme: MarkdownTheme = {
+    heading: identity,
+    link: identity,
+    linkUrl: identity,
+    code: identity,
+    codeBlock: identity,
+    codeBlockBorder: identity,
+    quote: identity,
+    quoteBorder: identity,
+    hr: identity,
+    listBullet: identity,
+    bold: identity,
+    italic: identity,
+    strikethrough: identity,
+    underline: identity,
+  };
+  const visible = (markdown: string) =>
+    new Markdown(markdown, 0, 0, mdTheme)
+      .render(200)
+      .map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd())
+      .join("\n");
+  const decorations = ["[[Done]]", "[[Failed]]", "→", "✓", "✗", "**Fix:** x", "**do**", "`[[Done]]`", "`a`"];
+  const wrappers = [
+    (x: string) => `[${x}](https://example.com)`,
+    (x: string) => `**[${x}](https://example.com)**`,
+    (x: string) => `[**${x}**](https://example.com)`,
+    (x: string) => `[pre \`c\` ${x} post](https://example.com)`,
+    (x: string) => `**bold [${x}](https://example.com) more \`c\`**`,
+  ];
+  const lines = decorations.flatMap((d) => wrappers.map((wrap) => wrap(`a ${d} b`)));
+  const inputs = lines.flatMap((x) => [x, `- ${x}`, `## ${x}`, `### ${x} [[Observed]]`, `${x} then ${x}`]);
+
+  // ANSI at bracket depth > 0 (outside code spans) is the leak.
+  const leaksAnsi = (decorated: string) =>
+    decorated
+      .split(/(`+[^`]*?`+)/g)
+      .filter((_, index) => index % 2 === 0)
+      .reduce(
+        (state, part) =>
+          part
+            .split(/(\x1b\[[0-9;]*m|[[\]])/g)
+            .reduce(
+              (acc, token) =>
+                token === "["
+                  ? { ...acc, depth: acc.depth + 1 }
+                  : token === "]"
+                    ? { ...acc, depth: Math.max(0, acc.depth - 1) }
+                    : { ...acc, leaked: acc.leaked || (token.startsWith("\x1b[") && acc.depth > 0) },
+              state,
+            ),
+        { depth: 0, leaked: false },
+      ).leaked;
+  // A broken link prints the escape's parameters or the raw target as text.
+  const brokenLink = (markdown: string) => /\d+(;\d+)+m|\]\(/.test(visible(markdown));
+
+  const decoratedInputs = inputs.map((markdown) => ({ markdown, decorated: decorate(markdown, ansiPalette) }));
+  assert.deepEqual(
+    decoratedInputs.filter(({ decorated }) => leaksAnsi(decorated)).map(({ markdown }) => markdown),
+    [],
+  );
+  assert.deepEqual(
+    decoratedInputs.filter(({ decorated }) => brokenLink(decorated)).map(({ markdown }) => markdown),
+    [],
+  );
 });
 
 test("arrows, checks, crosses, and icon toggle work", () => {

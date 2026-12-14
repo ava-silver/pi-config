@@ -66,15 +66,40 @@ export function decorate(markdown: string, palette: Palette): string {
         if (headingMatch) {
           const [, indent = "", hashes = "", space = " ", title = ""] = headingMatch;
           return {
-            lines: [...state.lines, `${indent}${hashes}${space}${decorateHeadingTitle(title, hashes.length, palette)}`],
+            lines: [
+              ...state.lines,
+              `${indent}${hashes}${space}${stripAnsiInLinkLabels(decorateHeadingTitle(title, hashes.length, palette))}`,
+            ],
             fence: undefined,
           };
         }
-        return { lines: [...state.lines, decorateLine(line, palette, open, close)], fence: undefined };
+        return {
+          lines: [...state.lines, stripAnsiInLinkLabels(decorateLine(line, palette, open, close))],
+          fence: undefined,
+        };
       },
       { lines: [], fence: undefined },
     )
     .lines.join("\n");
+}
+
+/**
+ * Decoration edits Markdown source, and the `[` in an injected `\x1b[…m` is parsed as a link bracket when it sits
+ * inside a link label. Drop injected ANSI there so no decoration can change how the line parses.
+ */
+function stripAnsiInLinkLabels(line: string): string {
+  return line.split(/(`+[^`]*?`+)/g).reduce<{ text: string; depth: number }>(
+    (state, part, index) => {
+      if (index % 2 === 1) return { ...state, text: state.text + part };
+      return part.split(/(\x1b\[[0-9;]*m|[[\]])/g).reduce((acc, token) => {
+        if (token === "[") return { text: acc.text + token, depth: acc.depth + 1 };
+        if (token === "]") return { text: acc.text + token, depth: Math.max(0, acc.depth - 1) };
+        const isAnsi = token.startsWith("\x1b[");
+        return { ...acc, text: acc.text + (isAnsi && acc.depth > 0 ? "" : token) };
+      }, state);
+    },
+    { text: "", depth: 0 },
+  ).text;
 }
 
 export function createPalette(theme: ThemeLike, boldColor: ThemeColor = "mdLink"): Palette {
@@ -421,10 +446,8 @@ function decorateLine(line: string, palette: Palette, open: string, close: strin
     (state, part, index) => {
       if (index % 2 === 1) {
         // Pi's inline code color ends with a foreground reset; restore surrounding bold color.
-        // Restoring bold before `](` would leave `[38;2;…m](url)`, which markdown parses as a link.
-        const closesLinkLabel = parts[index + 1]?.startsWith("](");
         return {
-          text: state.text + (state.inBold && !closesLinkLabel ? `${part}${open}` : part),
+          text: state.text + (state.inBold ? `${part}${open}` : part),
           inBold: state.inBold,
         };
       }
