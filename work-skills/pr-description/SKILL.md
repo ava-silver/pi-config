@@ -33,4 +33,8 @@ Follow the repository's PR template when one exists, and merge these sections in
 
 Evidence is required: a real run of the changed behavior through a representative consumer, such as a deployed function, a CLI invocation, an end-to-end test, or a screenshot of the UI. Unit tests, lint, and CI alone are not evidence. If you can't produce it, ask the user how before publishing.
 
+Link to evidence a reviewer can open and check themselves, rather than only describing it: metric, log, and trace links pinned to the run's absolute time range; dashboards; CI job or deploy runs; screenshots. A source of truth is more convincing than prose and can't be fabricated. Keep the prose to what the reviewer should look for.
+
+Prefer links that don't require creating a new resource like a dashboard or notebook; point to existing dashboards or telemetry explorer links instead.
+
 Write the body to a temp file and pass it with `gh pr edit --body-file`. Read the current body first if the PR already has one.
