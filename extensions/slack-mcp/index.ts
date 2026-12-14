@@ -3,6 +3,7 @@ import { Type } from "typebox";
 
 import { authenticate } from "./auth.ts";
 import { callSlackTool, resolveChannel, SlackAuthRequiredError } from "./client.ts";
+import { toolCall } from "../shared/tool-call.ts";
 
 const AUTH_REQUIRED_MESSAGE = "This opens Slack in your browser. Approve the connection to let Pi use Slack.";
 const SEARCH_LIMIT = 20;
@@ -114,6 +115,9 @@ export default function slackExtension(pi: ExtensionAPI): void {
     label: "Search Slack",
     description: `Search messages and files across every Slack conversation the user can access. Returns at most ${SEARCH_LIMIT} results.`,
     parameters: SearchParams,
+    renderCall(args, theme) {
+      return toolCall(theme, "slack_search", { details: [args.limit && `limit ${args.limit}`], body: args.query });
+    },
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       return text(
         await withAuth(ctx, signal, () =>
@@ -133,6 +137,16 @@ export default function slackExtension(pi: ExtensionAPI): void {
     description:
       "Read recent channel messages, a thread (with message_ts), or a file (with file_id). File output is truncated to 50 KB or 2,000 lines.",
     parameters: ReadParams,
+    renderCall(args, theme) {
+      return toolCall(theme, "slack_read", {
+        primary: args.channel ?? args.file_id,
+        details: [
+          args.channel && args.file_id && `file ${args.file_id}`,
+          args.message_ts && `thread ${args.message_ts}`,
+          args.limit && `limit ${args.limit}`,
+        ],
+      });
+    },
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       return text(await withAuth(ctx, signal, () => read(params, signal)));
     },
@@ -145,6 +159,13 @@ export default function slackExtension(pi: ExtensionAPI): void {
       "Create an unsent Slack message draft. Never sends a message. Fails if the channel already has a draft.",
     promptGuidelines: ["Load the slack-message skill before writing a message for slack_create_draft."],
     parameters: CreateDraftParams,
+    renderCall(args, theme) {
+      return toolCall(theme, "slack_create_draft", {
+        primary: args.channel,
+        details: [args.thread_ts && `thread ${args.thread_ts}`],
+        body: args.message,
+      });
+    },
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       return text(
         await withAuth(ctx, signal, async () =>

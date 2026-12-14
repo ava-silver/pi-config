@@ -16,6 +16,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_COMPACTION_SETTINGS, estimateTokens, generateSummaryWithUsage } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { toolCall } from "./shared/tool-call.ts";
 
 export const TOOL_NAME = "compact_context";
 export const MIN_CONTEXT_TOKENS = 100_000;
@@ -139,6 +140,9 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
           }),
         ),
       }),
+      renderCall(args, theme) {
+        return toolCall(theme, TOOL_NAME, { details: [args.timing], body: args.instructions });
+      },
       async execute(toolCallId, params, _signal, _onUpdate, ctx) {
         const tokens = ctx.getContextUsage()?.tokens ?? null;
         if (tokens === null || tokens < MIN_CONTEXT_TOKENS) {

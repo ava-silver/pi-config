@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
+import { toolCall } from "./shared/tool-call.ts";
 
 interface SearchResult {
   title: string;
@@ -122,6 +123,12 @@ export default async function webSearch(pi: ExtensionAPI) {
     description: "Search the web and return cited results.",
     promptSnippet: "Search the web for current or external information.",
     parameters: SearchParams,
+    renderCall(args, theme) {
+      return toolCall(theme, "web_search", {
+        details: [args.domains?.length && `site ${args.domains.join(", ")}`, args.raw && "raw"],
+        body: args.queries?.map((query) => `"${query}"`).join("\n"),
+      });
+    },
     async execute(_toolCallId, params: SearchInput, signal, _onUpdate, ctx) {
       const webAccess = await getWebAccess();
       const queries = params.queries.map((query) => query.trim()).filter(Boolean);

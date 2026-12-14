@@ -14,10 +14,12 @@ import {
   truncateTail,
   type ExtensionAPI,
   type ExtensionContext,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { setTimeout as delay } from "node:timers/promises";
 import { Type, type Static } from "typebox";
 import { registerTransientSegment } from "../shared/footer-segments.ts";
+import { toolCall } from "../shared/tool-call.ts";
 import type { BackgroundHub } from "./src/hub.ts";
 import { TASK_SECTION_SEPARATOR, untilAborted, type BackgroundTasks, type TaskKind } from "./src/tasks.ts";
 
@@ -257,6 +259,19 @@ const WaitParameters = Type.Object({
 });
 
 type WaitParams = Static<typeof WaitParameters>;
+
+function renderWaitCall(args: WaitParams, theme: Theme) {
+  return toolCall(theme, "wait", {
+    primary: args.title ?? args.ids?.join(" "),
+    details: [
+      args.timeout_seconds !== undefined && `timeout ${args.timeout_seconds}s`,
+      args.interval_seconds !== undefined && `every ${args.interval_seconds}s`,
+      args.until && `until /${args.until}/`,
+      args.blocking === false && "background",
+    ],
+    body: args.command && `$ ${args.command}`,
+  });
+}
 
 interface WaitPlan {
   check: WaitOptions["check"];
@@ -602,6 +617,7 @@ export function setupWaits(
       "Wait blocks by default, which suits short waits (under a minute or so) that your next step depends on. Use `blocking: false` for long waits (CI, deployments, long subagent work) or when talking with the user in between helps: end your turn or continue unrelated work, do not poll, and the result arrives later as a message that starts a new turn.",
     ],
     parameters: WaitParameters,
+    renderCall: renderWaitCall,
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       if (params.command !== undefined && params.ids !== undefined)
         throw new Error("Provide either command or ids, not both.");

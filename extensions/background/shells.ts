@@ -24,10 +24,11 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
-import { Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { registerTransientSegment } from "../shared/footer-segments.ts";
 import { killProcessTree } from "../shared/process-tree.ts";
+import { toolCall } from "../shared/tool-call.ts";
 import type { BackgroundHub } from "./src/hub.ts";
 import { TASK_SECTION_SEPARATOR, untilAborted, type BackgroundTasks, type TaskKind } from "./src/tasks.ts";
 
@@ -504,15 +505,11 @@ function registerShellTools(pi: ExtensionAPI, shells: ShellManager) {
       ),
     }),
     renderCall(args, theme) {
-      return new Text(
-        [
-          theme.fg("toolTitle", "background_shell_run") + (args.title ? " " + theme.fg("dim", args.title) : ""),
-          ...(args.command ? [theme.fg("text", `$ ${args.command}`)] : []),
-          ...(args.working_dir ? [theme.fg("muted", `cwd: ${args.working_dir}`)] : []),
-        ].join("\n"),
-        0,
-        0,
-      );
+      return toolCall(theme, "background_shell_run", {
+        primary: args.title,
+        details: [args.working_dir && `cwd ${args.working_dir}`],
+        body: args.command && `$ ${args.command}`,
+      });
     },
     async execute(_id, params, signal, _onUpdate, ctx) {
       const cwd = path.resolve(ctx.cwd, params.working_dir ?? ".");

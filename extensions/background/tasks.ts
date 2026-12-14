@@ -4,8 +4,8 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { toolCall } from "../shared/tool-call.ts";
 import { BACKGROUND_TASKS_PARAMETER_DESCRIPTIONS, BACKGROUND_TASKS_TOOL_DESCRIPTION } from "./src/prompt.ts";
 import type { BackgroundTasks, TaskGroup } from "./src/tasks.ts";
 
@@ -69,8 +69,11 @@ export function setupTasks(pi: ExtensionAPI, tasks: BackgroundTasks) {
       instructions: Type.Optional(Type.String({ description: BACKGROUND_TASKS_PARAMETER_DESCRIPTIONS.instructions })),
     }),
     renderCall(args, theme) {
-      const label = [args.action, ...(args.ids ?? [])].filter(Boolean).join(" ");
-      return new Text(theme.fg("toolTitle", "background_tasks") + (label ? " " + theme.fg("dim", label) : ""), 0, 0);
+      return toolCall(theme, "background_tasks", {
+        primary: args.action,
+        details: [args.ids?.join(" ")],
+        body: args.instructions,
+      });
     },
     async execute(_toolCallId, params, signal) {
       const text = await runAction(tasks, params, signal);

@@ -7,6 +7,7 @@ import {
 import { Box, type Component, Container, Text } from "@earendil-works/pi-tui";
 
 import { COMPACT_ROW, type CompactRowMarker } from "./shared/compact-row.ts";
+import { toolCall } from "./shared/tool-call.ts";
 
 const COMPACT_CALL_LINES = 3;
 const STATE_KEY = "outputCompaction";
@@ -32,17 +33,28 @@ const lines = (render: (width: number) => string[]): Component => ({
 
 const blank = lines(() => [""]);
 
-const ANSI_SGR = /\x1b\[[0-9;]*m/g;
-const isBlankLine = (line: string) => line.replace(ANSI_SGR, "").trim() === "";
+const displayPath = (path: unknown, cwd: string) => {
+  if (typeof path !== "string") return "";
+  const home = process.env.HOME;
+  if (path.startsWith(`${cwd}/`)) return path.slice(cwd.length + 1);
+  return home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+};
 
-// Some renderers (edit) wrap the call in a padded box and append a diff after a blank row. The compact
-// row keeps only the first block of text.
-const firstBlock = (rows: readonly string[]): string[] => {
-  const start = rows.findIndex((row) => !isBlankLine(row));
-  if (start === -1) return [];
-  const rest = rows.slice(start);
-  const end = rest.findIndex(isBlankLine);
-  return rest.slice(0, end === -1 ? undefined : end);
+// Edit and write draw padded boxes with diffs and file content in the call slot, so their compact row
+// is a one-line summary instead of a truncated copy of the built-in rendering.
+const SUMMARIZED_TOOLS = new Set(["edit", "write"]);
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+const summary = (toolName: string, context: RenderContext, theme: Theme) => {
+  const args: { file_path?: unknown; path?: unknown; edits?: unknown; oldText?: unknown; content?: unknown } =
+    context.args ?? {};
+  const edits = Array.isArray(args.edits) ? args.edits.length : args.oldText === undefined ? 0 : 1;
+  const lines = typeof args.content === "string" ? args.content.split("\n").length : 0;
+  return toolCall(theme, toolName, {
+    primary: displayPath(args.file_path ?? args.path, context.cwd),
+    details: [toolName === "edit" ? edits > 0 && plural(edits, "edit") : lines > 0 && plural(lines, "line")],
+  });
 };
 
 const background = (context: RenderContext, theme: Theme) => {
@@ -132,18 +144,16 @@ export default function (pi: ExtensionAPI) {
     const renderCall: CallRenderer = (args, theme, context) => {
       const state = rowState(context);
       state.compact = isCompact(context);
-      // Some renderers (edit) paint their own padded background. The compact shell supplies it instead.
-      const callTheme = state.compact
-        ? Object.create(theme, { bg: { value: (_color: string, text: string) => text } })
-        : theme;
-      const callContext = state.compact ? { ...context, outputPad: 0 } : context;
+      if (state.compact && SUMMARIZED_TOOLS.has(toolName)) {
+        return shell(context, theme, [summary(toolName, context, theme)]);
+      }
       state.call = base.renderCall
-        ? base.renderCall(args, callTheme, { ...callContext, lastComponent: state.call })
+        ? base.renderCall(args, theme, { ...context, lastComponent: state.call })
         : new Text(theme.fg("toolTitle", theme.bold(toolName)), 0, 0);
       const call = state.call;
 
       if (state.compact) {
-        return shell(context, theme, [lines((width) => firstBlock(call.render(width)).slice(0, COMPACT_CALL_LINES))]);
+        return shell(context, theme, [lines((width) => call.render(width).slice(0, COMPACT_CALL_LINES))]);
       }
       return shell(context, theme, [blank, call, lines(() => (state.hasResult ? [] : [""]))]);
     };

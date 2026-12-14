@@ -42,6 +42,7 @@ import {
   type SubagentSnapshot,
 } from "./src/domain.ts";
 import { COMPACT_ROW } from "../shared/compact-row.ts";
+import { toolCall } from "../shared/tool-call.ts";
 import { formatCompactTokens, formatContextUtilization } from "../shared/context-utilization.ts";
 import { processIsRunning } from "./src/channel.ts";
 import { registerBackgroundCost, registerTransientSegment } from "../shared/footer-segments.ts";
@@ -509,14 +510,11 @@ function registerSpawnTool(pi: ExtensionAPI, controller: SubagentController) {
         }),
       }),
       renderCall(args, theme) {
-        const lines = [
-          theme.fg("toolTitle", "subagent_spawn") + (args.name ? " " + theme.fg("dim", args.name) : ""),
-          ...(args.prompt ? [theme.fg("text", args.prompt)] : []),
-          ...(args.working_dir ? [theme.fg("muted", `cwd: ${args.working_dir}`)] : []),
-          ...(args.model ? [theme.fg("muted", `model: ${args.model}`)] : []),
-          ...(args.reasoning_effort ? [theme.fg("muted", `effort: ${args.reasoning_effort}`)] : []),
-        ];
-        return new Text(lines.join("\n"), 0, 0);
+        return toolCall(theme, "subagent_spawn", {
+          primary: args.name,
+          details: [args.model, args.reasoning_effort, args.working_dir && `cwd ${args.working_dir}`],
+          body: args.prompt,
+        });
       },
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
         const manager = await controller.getManager();
@@ -637,9 +635,7 @@ function registerMessageTool(pi: ExtensionAPI, controller: SubagentController) {
       }),
     }),
     renderCall(args, theme) {
-      const header =
-        theme.fg("toolTitle", "subagent_message") + (args.id ? " " + theme.fg("dim", String(args.id)) : "");
-      return new Text([header, ...(args.message ? [theme.fg("text", args.message)] : [])].join("\n"), 0, 0);
+      return toolCall(theme, "subagent_message", { primary: args.id, body: args.message });
     },
     async execute(_toolCallId, params) {
       const manager = await controller.getManager();

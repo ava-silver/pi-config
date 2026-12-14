@@ -27,6 +27,7 @@ import {
   searchSessions,
 } from "./core.ts";
 import { gitActivity, previousWorkdayStart, sessionActivity, STANDUP_PROMPT } from "./standup.ts";
+import { toolCall } from "../shared/tool-call.ts";
 
 const STANDUP_MODEL = ["baseten", "deepseek-v4-1-flash-1017"] as const;
 const STANDUP_TIMEOUT_MS = 180_000;
@@ -105,6 +106,18 @@ export default function (pi: ExtensionAPI) {
       ),
       limit: Type.Optional(Type.Number({ description: "Maximum hits (1-50). Default 15." })),
     }),
+    renderCall(args, theme) {
+      return toolCall(theme, "session_search", {
+        primary: args.query && `"${args.query}"`,
+        details: [
+          args.cwd && `cwd ${args.cwd}`,
+          args.since && `since ${args.since}`,
+          args.until && `until ${args.until}`,
+          args.results && "results",
+          args.limit && `limit ${args.limit}`,
+        ],
+      });
+    },
     async execute(_id, params, signal, _onUpdate, ctx) {
       const now = Date.now();
       const since = parseWhen(params.since ?? DEFAULT_WINDOW, now);
@@ -181,6 +194,17 @@ export default function (pi: ExtensionAPI) {
         }),
       ),
     }),
+    renderCall(args, theme) {
+      return toolCall(theme, "session_read", {
+        primary: args.session?.slice(0, 8),
+        details: [
+          args.entry && `entry ${args.entry}`,
+          args.from && `from ${args.from}`,
+          args.tools && `tools ${args.tools}`,
+          args.maxBytes && `${args.maxBytes} bytes`,
+        ],
+      });
+    },
     async execute(_id, params, signal, _onUpdate, ctx) {
       const files = await listSessionFiles(sessionsRoot(), {});
       const reference = params.session === "current" ? (ctx.sessionManager.getSessionFile() ?? "") : params.session;

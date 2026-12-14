@@ -7,6 +7,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Emit } from "./backends/pi-events.ts";
+import { toolCall } from "../../shared/tool-call.ts";
 
 interface PendingAnswer {
   resolve: (answer: string) => void;
@@ -34,6 +35,9 @@ export function createParentQuestions(emit: Emit, extraGuidelines: ReadonlyArray
         description: "The specific question the parent agent should answer",
       }),
     }),
+    renderCall(args, theme) {
+      return toolCall(theme, "ask_parent", { body: args.question });
+    },
     async execute(_toolCallId, params, signal) {
       if (closed) throw new Error("The parent session is no longer available.");
       const id = `q-${++counter}`;
