@@ -45,9 +45,8 @@ When you finish, run `terminal-browser action --browser <key> --tab 1 done` to c
 
 Delegating multi-step browser work to a subagent is often cleaner than driving it yourself: DOM snapshots and screenshots quickly bloat context, while quick single-page checks are still fine to do directly. When choosing a subagent model, pick what fits the task:
 
-- **GPT Sol:** Strong default for complex SPAs (such as the Datadog UI) -- fast with minimal browser actions.
-- **Claude Sonnet:** Equally capable on heavy DOMs and tends to batch actions into fewer turns.
-- **GPT Luna:** Low-cost option for straightforward or high-volume flows; expect more turns on dense UIs.
-- **Gemini Neon / DeepSeek Flash:** Generally slower, pricier, or more prone to retries for browser driving; prefer the families above when available.
+- **Complex or dense web UIs (such as the Datadog UI):** **GPT Sol** or **Claude Sonnet** (Sol is faster; both are reliable).
+- **Simple, structured, or high-volume flows:** **GPT Luna** (much cheaper).
+- **Avoid for browser driving:** **Gemini Neon** and **DeepSeek Flash** (slower, pricier, or more retries).
 
 Open and log in one browser per subagent. Give each subagent its key, tell it to follow this skill, and say what it may change. Close each browser after its subagent reports back. Tell subagents never to run repository scripts that open the user's own browser or read its cookies (for example dd-source's `get-staging-cookie`); they get sessions from their assigned browser instead.
