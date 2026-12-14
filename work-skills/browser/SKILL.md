@@ -22,6 +22,8 @@ Chromium also saves a zoom level per host in the shared profile, so one host can
 
 When a page shows a login screen, log in yourself with saved auth: choose SSO, a saved account, or a remembered session. Ask the user only when login needs a password, MFA, or another secret.
 
+For Datadog hosts (`app.datadoghq.com`, `dd.datad0g.com`), choose **Sign in with Google** instead of entering an email: the email flow asks for an emailed confirmation code.
+
 Datadog preview hosts (`app-<hash>.datadoghq.com` on prod, `dd-<hash>.datad0g.com` on staging) don't share the main host's login, and their login page treats the hash as an org subdomain. Copy the session instead: read `dogweb` and `dogwebu` from `cookies get` on the main host (`app.datadoghq.com` or `dd.datad0g.com`), then run `cookies set <name> <value> --domain <host> --path / --secure --httpOnly` for each preview host. Keep the values in shell variables, and never print them.
 
 ## Drive the browser
@@ -40,5 +42,12 @@ Stay read-only, apart from logging in, unless your task says otherwise. Ignore t
 When you finish, run `terminal-browser action --browser <key> --tab 1 done` to clear the agent indicator. If you opened the browser, run its close command.
 
 ## Give subagents browsers
+
+Delegating multi-step browser work to a subagent is often cleaner than driving it yourself: DOM snapshots and screenshots quickly bloat context, while quick single-page checks are still fine to do directly. When choosing a subagent model, pick what fits the task:
+
+- **GPT Sol:** Strong default for complex SPAs (such as the Datadog UI) -- fast with minimal browser actions.
+- **Claude Sonnet:** Equally capable on heavy DOMs and tends to batch actions into fewer turns.
+- **GPT Luna:** Low-cost option for straightforward or high-volume flows; expect more turns on dense UIs.
+- **Gemini Neon / DeepSeek Flash:** Generally slower, pricier, or more prone to retries for browser driving; prefer the families above when available.
 
 Open and log in one browser per subagent. Give each subagent its key, tell it to follow this skill, and say what it may change. Close each browser after its subagent reports back. Tell subagents never to run repository scripts that open the user's own browser or read its cookies (for example dd-source's `get-staging-cookie`); they get sessions from their assigned browser instead.
