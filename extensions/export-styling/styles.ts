@@ -163,17 +163,19 @@ export const PRETTY_EXPORT_CSS = `
       transition: width 0.18s ease, min-width 0.18s ease, max-width 0.18s ease, opacity 0.15s ease;
     }
 
-    body.sidebar-collapsed #sidebar {
-      width: 0 !important;
-      min-width: 0 !important;
-      max-width: 0 !important;
-      overflow: hidden;
-      border-right: none;
-      opacity: 0;
-    }
+    @media (min-width: 901px) {
+      body:not(.sidebar-open) #sidebar {
+        width: 0 !important;
+        min-width: 0 !important;
+        max-width: 0 !important;
+        overflow: hidden;
+        border-right: none;
+        opacity: 0;
+      }
 
-    body.sidebar-collapsed #sidebar-resizer {
-      display: none;
+      body:not(.sidebar-open) #sidebar-resizer {
+        display: none;
+      }
     }
 
     .sidebar-header {

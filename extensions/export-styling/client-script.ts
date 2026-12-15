@@ -3,7 +3,7 @@ export const PRETTY_EXPORT_JS = `
       'use strict';
 
       var THEME_KEY = 'pi-pretty-export:theme';
-      var SIDEBAR_KEY = 'pi-pretty-export:sidebar-collapsed';
+      var SIDEBAR_KEY = 'pi-pretty-export:sidebar-open';
 
       var TONE_WORDS = {
         danger: ['costs money', 'destructive', 'irreversible'],
@@ -28,12 +28,12 @@ export const PRETTY_EXPORT_JS = `
       var state = {
         toolsOpen: false,
         thinkingOpen: false,
-        sidebarCollapsed: readStorage(SIDEBAR_KEY) === '1',
+        sidebarOpen: readStorage(SIDEBAR_KEY) === '1',
         theme: readStorage(THEME_KEY) || 'dark'
       };
 
       applyTheme(state.theme);
-      applySidebarCollapsed(state.sidebarCollapsed);
+      applySidebarOpen(state.sidebarOpen, false);
 
       function readStorage(key) {
         try { return localStorage.getItem(key); } catch (e) { return null; }
@@ -219,14 +219,16 @@ export const PRETTY_EXPORT_JS = `
         }
       }
 
-      function applySidebarCollapsed(collapsed) {
-        state.sidebarCollapsed = Boolean(collapsed);
-        document.body.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
-        writeStorage(SIDEBAR_KEY, state.sidebarCollapsed ? '1' : '0');
+      function applySidebarOpen(open, persist) {
+        state.sidebarOpen = Boolean(open);
+        document.body.classList.toggle('sidebar-open', state.sidebarOpen);
+        if (persist) {
+          writeStorage(SIDEBAR_KEY, state.sidebarOpen ? '1' : '0');
+        }
         var btn = document.querySelector('[data-pe-action="toggle-sidebar"]');
         if (btn) {
-          btn.setAttribute('aria-pressed', String(!state.sidebarCollapsed));
-          btn.textContent = state.sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar';
+          btn.setAttribute('aria-pressed', String(state.sidebarOpen));
+          btn.textContent = state.sidebarOpen ? 'Hide sidebar' : 'Show sidebar';
         }
       }
 
@@ -661,9 +663,9 @@ export const PRETTY_EXPORT_JS = `
             sidebarBtn.className = 'pe-toolbar-btn';
             sidebarBtn.dataset.peAction = 'toggle-sidebar';
             sidebarBtn.title = 'Toggle sidebar (S)';
-            sidebarBtn.setAttribute('aria-pressed', String(!state.sidebarCollapsed));
-            sidebarBtn.textContent = state.sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar';
-            sidebarBtn.addEventListener('click', function() { applySidebarCollapsed(!state.sidebarCollapsed); });
+            sidebarBtn.setAttribute('aria-pressed', String(state.sidebarOpen));
+            sidebarBtn.textContent = state.sidebarOpen ? 'Hide sidebar' : 'Show sidebar';
+            sidebarBtn.addEventListener('click', function() { applySidebarOpen(!state.sidebarOpen, true); });
 
             var themeBtn = document.createElement('button');
             themeBtn.type = 'button';
@@ -749,7 +751,7 @@ export const PRETTY_EXPORT_JS = `
         } else if (key === 's') {
           e.preventDefault();
           e.stopImmediatePropagation();
-          applySidebarCollapsed(!state.sidebarCollapsed);
+          applySidebarOpen(!state.sidebarOpen, true);
         }
       }, true);
 
