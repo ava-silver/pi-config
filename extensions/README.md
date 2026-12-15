@@ -23,7 +23,7 @@
 
 | `self-compact.ts` | `compact_context`: lets the agent compact its own context at a natural stopping point, such as before a long wait. Refused below 100k context tokens. Keeps about the last 20k tokens and summarizes the rest, either right after the tool call (`now`) or after the final reply (`after_reply`). |
 | `session-secret-redaction/` | Redacts detected secrets from Pi session files. |
-| `session-history/` | `session_search` and `session_read`: search past sessions (current repo and its worktrees, last 60 days by default) and read them as markdown transcripts. `/standup [since]`: summarizes your `~/dd` git commits and Pi sessions since the previous workday with DeepSeek Flash. |
+| `session-history/` | `session_search` and `session_read`: search past sessions (current repo and its worktrees, last 60 days by default) and read them as markdown transcripts. `/standup [since]`: summarizes the topics you worked on each day from `~/dd` git commits, non-subagent Pi sessions (excluding `~/nix-config` and `~/.pi/agent`), and assigned Jira tickets via `acli`. |
 | `shell.ts` | Runs shell commands with zsh aliases and escalating cancellation. |
 | `skill-anywhere.ts` | Enables skill autocomplete and invocation anywhere in a prompt. |
 | `slack-mcp/` | Searches Slack, reads channels, threads, and files, and creates message drafts. |

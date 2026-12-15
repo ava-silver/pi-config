@@ -38,3 +38,7 @@ Link to evidence a reviewer can open and check themselves, rather than only desc
 Prefer links that don't require creating a new resource like a dashboard or notebook; point to existing dashboards or telemetry explorer links instead.
 
 Write the body to a temp file and pass it with `gh pr edit --body-file`. Read the current body first if the PR already has one.
+
+To embed screenshots, reference each local file in the body as `![alt text](/path/to/file.png)` and pass the same path with `--attach` (`gh` 2.99 or later): `gh pr edit <n> --body-file body.md --attach /path/to/file.png`. `gh` uploads the file and rewrites the reference to the hosted URL.
+
+For public repos, ensure that there is no sensitive data in any screenshots or other evidence (customer information, etc) included in the description. Test data/apps is fine.

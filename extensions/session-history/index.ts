@@ -26,12 +26,13 @@ import {
   readSession,
   searchSessions,
 } from "./core.ts";
-import { gitActivity, previousWorkdayStart, sessionActivity, STANDUP_PROMPT } from "./standup.ts";
+import { gitActivity, jiraTickets, previousWorkdayStart, sessionActivity, STANDUP_PROMPT } from "./standup.ts";
 import { toolCall } from "../shared/tool-call.ts";
 
 const STANDUP_MODEL = ["baseten", "deepseek-v4-1-flash-1017"] as const;
 const STANDUP_TIMEOUT_MS = 180_000;
 const reposRoot = () => join(homedir(), "dd");
+const standupExcludedCwds = () => [getAgentDir(), join(homedir(), "nix-config")];
 
 const DEFAULT_WINDOW = "60d";
 const QUOTED_HISTORY_NOTE =
@@ -229,7 +230,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("standup", {
-    description: "Summarize your git commits in ~/dd and Pi sessions since the previous workday (or [since], like 3d)",
+    description: "Summarize the topics you worked on each day from ~/dd commits and Pi sessions (or [since], like 3d)",
     handler: async (args, ctx) => {
       const now = Date.now();
       const since = args.trim() ? parseWhen(args.trim(), now) : previousWorkdayStart(new Date(now));
@@ -239,12 +240,22 @@ export default function (pi: ExtensionAPI) {
 
       const summarize = async (signal: AbortSignal) => {
         const files = (await listSessionFiles(sessionsRoot(), { since })).filter((file) => file.path !== currentPath);
-        const [commits, sessions] = await Promise.all([
+        const [commits, sessions, tickets] = await Promise.all([
           gitActivity(reposRoot(), since, signal),
-          sessionActivity(files, since, signal),
+          sessionActivity(files, since, signal, standupExcludedCwds()),
+          jiraTickets(signal),
         ]);
         if (commits.length === 0 && sessions.length === 0) return "No commits or sessions in this window.";
-        const activity = `<git-commits>\n${commits.join("\n\n")}\n</git-commits>\n\n<agent-sessions>\n${sessions.join("\n\n")}\n</agent-sessions>`;
+        const sections = [
+          `<git-commits>\n${commits.join("\n\n")}\n</git-commits>`,
+          `<agent-sessions>\n${sessions.join("\n\n")}\n</agent-sessions>`,
+          ...(tickets.length > 0
+            ? [
+                `<jira-tickets>\n${tickets.map((ticket) => `${ticket.key}: ${ticket.summary}`).join("\n")}\n</jira-tickets>`,
+              ]
+            : []),
+        ];
+        const activity = sections.join("\n\n");
         const reply = await ctx.modelRegistry.complete(
           model,
           { systemPrompt: STANDUP_PROMPT, messages: [{ role: "user", content: activity, timestamp: Date.now() }] },
