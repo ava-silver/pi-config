@@ -40,11 +40,12 @@ import {
   type ReasoningEffort,
   type PersistedSubagent,
   type SubagentSnapshot,
+  type TranscriptItem,
 } from "./src/domain.ts";
 import { COMPACT_ROW } from "../shared/compact-row.ts";
 import { toolCall } from "../shared/tool-call.ts";
 import { formatCompactTokens, formatContextUtilization } from "../shared/context-utilization.ts";
-import { processIsRunning } from "./src/channel.ts";
+import { processIsRunning, unwrapParentMessage } from "./src/channel.ts";
 import { registerBackgroundCost, registerTransientSegment } from "../shared/footer-segments.ts";
 import { resolveStandaloneChildProjectTrust } from "../shared/child-session.ts";
 import { MAX_TRACKED, SubagentManager, type SubagentManagerShape } from "./src/manager.ts";
@@ -136,8 +137,54 @@ function describeSubagent(snap: SubagentSnapshot) {
   return `${snap.id} [${status}] "${snap.title}" (${details.join(", ")})`;
 }
 
-/** One line per subagent: header plus what it is doing now, any error, and any pending question. */
-function describeSubagentProgress(snap: SubagentSnapshot) {
+const PROGRESS_PREVIEW_MAX_CHARS = 80;
+
+function singleLinePreview(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat.length <= PROGRESS_PREVIEW_MAX_CHARS) return flat;
+  return `${flat.slice(0, PROGRESS_PREVIEW_MAX_CHARS - 1)}…`;
+}
+
+function assistantTextPreview(item: Extract<TranscriptItem, { kind: "assistant" }>): string {
+  return singleLinePreview(
+    item.parts
+      .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+      .map((part) => part.text)
+      .join(" "),
+  );
+}
+
+/** Summarizes follow-up/user messages (and any reply while active) beyond the initial prompt. */
+function describeMessageTraffic(snap: SubagentSnapshot): string[] {
+  const userEntries = snap.transcript.flatMap((item, index) => (item.kind === "user" ? [{ index, item }] : []));
+  if (userEntries.length <= 1) return [];
+  const firstUser = userEntries[0];
+  const lastUser = userEntries.at(-1);
+  if (!firstUser || !lastUser) return [];
+
+  const terminalProtocol = unwrapParentMessage(firstUser.item.text) !== undefined;
+  const unwrapped = unwrapParentMessage(lastUser.item.text);
+  const lastSource = terminalProtocol ? (unwrapped !== undefined ? "parent" : "user") : "follow-up";
+  const lastPreview = singleLinePreview(unwrapped ?? lastUser.item.text);
+  const count = userEntries.length - 1;
+  const messageSummary =
+    count === 1
+      ? `1 ${lastSource} message: "${lastPreview}"`
+      : `${count} messages (last ${lastSource}: "${lastPreview}")`;
+
+  if (snap.status !== "running" && snap.status !== "paused") return [messageSummary];
+  const replyAfter = snap.transcript
+    .slice(lastUser.index + 1)
+    .findLast(
+      (item): item is Extract<TranscriptItem, { kind: "assistant" }> =>
+        item.kind === "assistant" && item.parts.some((part) => part.type === "text" && part.text.trim().length > 0),
+    );
+  const replyText = replyAfter ? assistantTextPreview(replyAfter) : "";
+  return replyText ? [messageSummary, `last reply: "${replyText}"`] : [messageSummary];
+}
+
+/** One line per subagent: header plus current activity, user interrupts, follow-up traffic, errors, and pending question. */
+export function describeSubagentProgress(snap: SubagentSnapshot) {
   const liveTool = snap.liveTools.at(-1);
   const activity = liveTool
     ? `running ${liveTool.name}${liveTool.argsPreview ? ` -- ${liveTool.argsPreview}` : ""}`
@@ -146,11 +193,17 @@ function describeSubagentProgress(snap: SubagentSnapshot) {
       : snap.compacting
         ? "compacting"
         : undefined;
+  const interrupts =
+    snap.userInterrupts > 0
+      ? `${snap.userInterrupts} user interrupt${snap.userInterrupts === 1 ? "" : "s"}`
+      : undefined;
   const question = snap.pendingQuestions[0];
   return [
     describeSubagent(snap),
     snap.errorText && `error: ${snap.errorText}`,
     activity,
+    interrupts,
+    ...describeMessageTraffic(snap),
     question && `question: ${question.text}`,
   ]
     .filter(Boolean)
@@ -260,7 +313,7 @@ function createSubagentController(pi: ExtensionAPI): SubagentController {
     if (paused > 0) parts.push(`${paused} paused`);
     if (done > 0) parts.push(`${done} done`);
     if (failed > 0) parts.push(`${failed} failed`);
-    const bg = failed > 0 ? "#e78284" : running > 0 ? "#81c8be" : "#a6d189";
+    const bg = failed > 0 ? "#e78284" : running > 0 ? "#81c8be" : paused > 0 ? "#e5c890" : "#a6d189";
     registerTransientSegment(pi.events, "subagents", {
       text: parts.join(" · "),
       bg,
@@ -286,7 +339,11 @@ function createSubagentController(pi: ExtensionAPI): SubagentController {
     );
   };
   const flushResults = () => {
-    for (const snap of resultDelivery.drain()) deliverResult(snap);
+    for (const snap of resultDelivery.drain()) {
+      const current = managerView?.get(snap.id);
+      if (current && (current.status === "running" || current.status === "paused")) continue;
+      deliverResult(snap);
+    }
   };
   const deliverQuestion = (
     snap: SubagentSnapshot,
@@ -684,7 +741,7 @@ function registerSubagentTasks(tasks: BackgroundTasks, controller: SubagentContr
       const known = requireKnownIds(manager, ids);
       const pending = known.filter((id) => {
         const snap = manager.view.get(id);
-        return snap?.status === "running" && snap.pendingQuestions.length === 0;
+        return (snap?.status === "running" || snap?.status === "paused") && snap.pendingQuestions.length === 0;
       });
       const settled = known.filter((id) => !pending.includes(id));
       controller.consumeResults(settled);

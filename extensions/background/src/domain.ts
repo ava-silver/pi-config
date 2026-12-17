@@ -130,6 +130,7 @@ export type RunOutcome =
 export type SubagentEvent =
   // lifecycle (a session can run multiple turns via send())
   | { readonly _tag: "RunStarted" }
+  | { readonly _tag: "RunPaused" }
   | { readonly _tag: "RunSettled"; readonly outcome: RunOutcome }
   // transcript building blocks
   | { readonly _tag: "UserMessage"; readonly text: string }
@@ -229,6 +230,8 @@ export interface SubagentSnapshot {
   readonly finalText: string;
   /** Count of finalized assistant messages. */
   readonly turns: number;
+  /** Number of times the user interrupted an active run in the child terminal. */
+  readonly userInterrupts: number;
 }
 
 export function formatElapsed(snap: SubagentSnapshot) {

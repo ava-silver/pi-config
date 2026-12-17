@@ -5,9 +5,10 @@
  * It gets ask_parent instead of the subagent tools and ask_user.
  *
  * Parent messages reach the model wrapped in <parent_agent> tags. A run is
- * reported to the parent (RunStarted/RunSettled) only when a parent message
- * went into it, so turns the user starts in the child's terminal do not wake
- * the parent; their transcript still reaches it.
+ * reported to the parent (RunStarted/RunPaused/RunSettled) when a parent
+ * message starts it, including across user interrupts (Escape) or retries
+ * after a failed parent run. Turns the user starts while idle do not wake the
+ * parent; their transcript still reaches it.
  */
 
 import * as fs from "node:fs";
@@ -26,15 +27,15 @@ import {
   type ParentCommand,
   processIsRunning,
   tailJsonl,
+  unwrapParentMessage,
+  wrapParentMessage,
 } from "./channel.ts";
 import type { SubagentMeta } from "./domain.ts";
 
 const CHANNEL_KEY: unique symbol = Symbol.for("pi.background-subagents.channel");
-const PARENT_OPEN = "<parent_agent>\n";
-const PARENT_CLOSE = "\n</parent_agent>";
 const PARENT_CHECK_MS = 2_000;
 const CHILD_GUIDELINES = [
-  "Messages wrapped in <parent_agent> tags come from the parent agent that delegated your task; your reply to them is delivered to it when your turn ends. Other user messages come directly from the user in your terminal, and your replies to those do not reach the parent.",
+  "Messages wrapped in <parent_agent> tags come from the parent agent that delegated your task; your final reply is delivered to it when your turn ends (including if the user interrupts and resumes your run). Once a parent run finishes, later user messages in your terminal are just between you and the user.",
 ];
 
 /**
@@ -52,14 +53,24 @@ export function subagentChannel(): string | undefined {
   return globals[CHANNEL_KEY];
 }
 
+function modelMeta(
+  model: { readonly provider: string; readonly id: string; readonly contextWindow?: number } | undefined,
+): Partial<SubagentMeta> {
+  return {
+    ...(model ? { modelLabel: `${model.provider}/${model.id}` } : {}),
+    ...(model?.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+  };
+}
+
 function currentMeta(ctx: ExtensionContext): SubagentMeta {
   const sessionFilePath = ctx.sessionManager.getSessionFile();
   return {
-    ...(ctx.model ? { modelLabel: `${ctx.model.provider}/${ctx.model.id}` } : {}),
-    ...(ctx.model?.contextWindow === undefined ? {} : { contextWindow: ctx.model.contextWindow }),
+    ...modelMeta(ctx.model),
     ...(sessionFilePath === undefined ? {} : { sessionFilePath }),
   };
 }
+
+type RunState = "idle" | "running" | "paused" | "failed";
 
 export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
   const paths = channelPaths(dir);
@@ -70,11 +81,20 @@ export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
   let ctx: ExtensionContext | undefined;
   let stopInbox: (() => void) | undefined;
   let parentWatch: ReturnType<typeof setInterval> | undefined;
-  /** The current or next run took a parent message, so the parent hears of it. */
-  let reported = false;
+  /** Lifecycle of the current parent-delegated run. */
+  let runState: RunState = "idle";
+  /** True while honoring an explicit parent interrupt command. */
+  let parentInterrupting = false;
   let lastAssistant: AssistantMessage | undefined;
   let lastText = "";
 
+  const emitInterrupted = () => {
+    const partialText = lastText || undefined;
+    emit({
+      _tag: "RunSettled",
+      outcome: { _tag: "Interrupted", ...(partialText === undefined ? {} : { partialText }) },
+    });
+  };
   const emitUsage = (context: ExtensionContext) => {
     const usage = context.getContextUsage();
     emit({
@@ -90,13 +110,21 @@ export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
       case "send":
         // pi decides after async input hooks whether a run is active, so a turn the
         // user starts meanwhile would reject a message sent without deliverAs.
-        pi.sendUserMessage(`${PARENT_OPEN}${command.text}${PARENT_CLOSE}`, { deliverAs: "steer" });
+        pi.sendUserMessage(wrapParentMessage(command.text), { deliverAs: "steer" });
         break;
       case "answer":
         questions.answer(command.questionId, command.text);
         break;
       case "interrupt":
-        ctx.abort();
+        if (runState === "paused") {
+          runState = "idle";
+          parentInterrupting = false;
+          emitInterrupted();
+          if (!ctx.isIdle()) ctx.abort();
+        } else {
+          if (runState === "running") parentInterrupting = true;
+          ctx.abort();
+        }
         break;
       case "compact":
         compact(ctx, command.id, command.instructions);
@@ -142,14 +170,34 @@ export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
     parentWatch ??= setInterval(() => {
       if (processIsRunning(parentPid)) return;
       clearInterval(parentWatch);
+      parentInterrupting = true;
       context.abort();
       context.shutdown();
     }, PARENT_CHECK_MS);
   });
   pi.on("input", (event) => {
-    if (reported || !event.text.startsWith(PARENT_OPEN)) return;
-    reported = true;
+    if (runState === "running" || unwrapParentMessage(event.text) === undefined) return;
+    runState = "running";
+    parentInterrupting = false;
+    lastAssistant = undefined;
     emit({ _tag: "RunStarted" });
+  });
+  pi.on("agent_start", () => {
+    if (runState !== "paused" && runState !== "failed") return;
+    runState = "running";
+    parentInterrupting = false;
+    lastAssistant = undefined;
+    emit({ _tag: "RunStarted" });
+  });
+  pi.on("model_select", (event, context) => {
+    const sessionFilePath = context.sessionManager.getSessionFile();
+    emit({
+      _tag: "MetaChanged",
+      meta: {
+        ...modelMeta(event.model),
+        ...(sessionFilePath === undefined ? {} : { sessionFilePath }),
+      },
+    });
   });
   pi.on("message_update", (event) => translateActivity(event, emit));
   pi.on("tool_execution_start", (event) => translateActivity(event, emit));
@@ -164,18 +212,29 @@ export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
     emit({ _tag: "MetaChanged", meta: currentMeta(context) });
   });
   pi.on("agent_settled", (event) => {
-    if (!reported) return;
-    reported = false;
+    if (runState !== "running") return;
+    const interruptedByParent = parentInterrupting;
+    parentInterrupting = false;
     const partialText = lastText || undefined;
     const partial = partialText === undefined ? {} : { partialText };
     if (event.aborted) {
-      emit({ _tag: "RunSettled", outcome: { _tag: "Interrupted", ...partial } });
+      if (interruptedByParent) {
+        runState = "idle";
+        emitInterrupted();
+      } else {
+        // User interrupted in the child terminal (e.g., to ask a question or switch models).
+        // Pause rather than failing so the parent waits and the resumed turn still reports back.
+        runState = "paused";
+        emit({ _tag: "RunPaused" });
+      }
     } else if (lastAssistant?.stopReason === "error") {
+      runState = "failed";
       emit({
         _tag: "RunSettled",
         outcome: { _tag: "Failed", errorText: lastAssistant.errorMessage ?? "Run failed", ...partial },
       });
     } else {
+      runState = "idle";
       emit({ _tag: "RunSettled", outcome: { _tag: "Completed", finalText: lastText } });
     }
   });
@@ -185,7 +244,7 @@ export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
     clearInterval(parentWatch);
     parentWatch = undefined;
     questions.close();
-    if (reported && event.reason === "quit")
+    if ((runState === "running" || runState === "paused") && event.reason === "quit")
       emit({ _tag: "RunSettled", outcome: { _tag: "Failed", errorText: "The subagent's pi exited." } });
     ctx = undefined;
   });

@@ -15,15 +15,7 @@ import type { SpawnTask, SubagentEvent } from "./src/domain.ts";
 import { makeSubagentManagerLayer, SubagentManager, type SubagentManagerShape } from "./src/manager.ts";
 import { runTool } from "./src/runtime.ts";
 
-interface FakeHost {
-  readonly host: TerminalHost;
-  readonly calls: string[][];
-  /** Make every terminal report as finished, as if its pi exited. */
-  exitAll(): void;
-  stop(): void;
-}
-
-/** Scripted child: answers each send with "echo: <text>"; "ASK" asks the parent first; "HANG" never settles; compactions succeed. */
+/** Scripted child: answers each send with "echo: <text>"; "ASK" asks the parent first; "HANG" never settles; "PAUSE" pauses until resumed or interrupted; compactions succeed. */
 function startChild(dir: string, sessionFile: string) {
   const paths = channelPaths(dir);
   const emit = (event: SubagentEvent) => appendLine(paths.events, event);
@@ -31,27 +23,55 @@ function startChild(dir: string, sessionFile: string) {
     emit({ _tag: "AssistantMessage", parts: [{ type: "text", text: finalText }] });
     emit({ _tag: "RunSettled", outcome: { _tag: "Completed", finalText } });
   };
+  let paused = false;
   emit({ _tag: "MetaChanged", meta: { sessionFilePath: sessionFile } });
-  return tailJsonl(paths.inbox, (value) => {
+  const stop = tailJsonl(paths.inbox, (value) => {
     if (!isParentCommand(value)) return;
     if (value.type === "send") {
+      paused = false;
       emit({ _tag: "RunStarted" });
       emit({ _tag: "UserMessage", text: value.text });
       if (value.text === "HANG") return;
+      if (value.text === "PAUSE") {
+        paused = true;
+        emit({ _tag: "RunPaused" });
+        return;
+      }
       if (value.text === "ASK") emit({ _tag: "QuestionAsked", question: { id: "q-1", text: "Which file?" } });
       else settle(`echo: ${value.text}`);
     } else if (value.type === "answer") {
       emit({ _tag: "QuestionClosed", questionId: value.questionId });
       settle(`answered: ${value.text}`);
+    } else if (value.type === "interrupt" && paused) {
+      paused = false;
+      emit({ _tag: "RunSettled", outcome: { _tag: "Interrupted" } });
     } else if (value.type === "compact") {
       appendLine(paths.events, { type: "compacted", id: value.id, tokensBefore: 80_000, estimatedTokensAfter: 8_000 });
     }
   });
+  return {
+    stop,
+    resumeFromUser: (finalText: string) => {
+      paused = false;
+      emit({ _tag: "RunStarted" });
+      settle(finalText);
+    },
+  };
+}
+
+interface FakeHost {
+  readonly host: TerminalHost;
+  readonly calls: string[][];
+  /** Make every terminal report as finished, as if its pi exited. */
+  exitAll(): void;
+  /** Simulate the user resuming the most recently started child in its terminal. */
+  resumeLatest(finalText: string): void;
+  stop(): void;
 }
 
 function fakeHost(): FakeHost {
   const calls: string[][] = [];
-  const children: Array<() => void> = [];
+  const children: Array<ReturnType<typeof startChild>> = [];
   let live = true;
   let terminals = 0;
   const host: TerminalHost = {
@@ -72,7 +92,8 @@ function fakeHost(): FakeHost {
     exitAll: () => {
       live = false;
     },
-    stop: () => children.forEach((stop) => stop()),
+    resumeLatest: (finalText) => children.at(-1)?.resumeFromUser(finalText),
+    stop: () => children.forEach((child) => child.stop()),
   };
 }
 
@@ -283,4 +304,41 @@ test("restored terminal subagents replay their session file without starting a t
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a user-paused terminal subagent does not settle as failed and finishes once resumed", async () => {
+  await withManager(async (manager, fake, runtime) => {
+    const settled: string[] = [];
+    manager.view.setOnSettled((snap) => settled.push(`${snap.id}:${snap.status}`));
+
+    const snap = await runTool(runtime, manager.spawn(task("PAUSE")));
+    for (let i = 0; i < 50 && manager.view.get(snap.id)?.status !== "paused"; i++)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(manager.view.get(snap.id)?.status, "paused");
+    assert.equal(manager.view.get(snap.id)?.userInterrupts, 1);
+    assert.deepEqual(settled, []);
+
+    const waiting = runTool(runtime, manager.waitFor([snap.id]));
+    fake.resumeLatest("finished after user resume");
+    await waiting;
+
+    const done = manager.view.get(snap.id);
+    assert.equal(done?.status, "done");
+    assert.equal(done?.userInterrupts, 1);
+    assert.equal(done?.finalText, "finished after user resume");
+    assert.deepEqual(settled, [`${snap.id}:done`]);
+  });
+});
+
+test("cancelling a user-paused terminal subagent settles it as interrupted", async () => {
+  await withManager(async (manager, _fake, runtime) => {
+    const snap = await runTool(runtime, manager.spawn(task("PAUSE")));
+    for (let i = 0; i < 50 && manager.view.get(snap.id)?.status !== "paused"; i++)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(manager.view.get(snap.id)?.status, "paused");
+
+    const report = await runTool(runtime, manager.cancel([snap.id]));
+    assert.deepEqual(report, [{ id: snap.id, title: "Fix the widget", status: "error", cancelled: true }]);
+    assert.equal(manager.view.get(snap.id)?.errorText, "Run was aborted");
+  });
 });

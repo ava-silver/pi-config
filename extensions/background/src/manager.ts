@@ -64,6 +64,7 @@ interface MutableSnapshot {
   compacting: boolean;
   finalText: string;
   turns: number;
+  userInterrupts: number;
 }
 
 interface Entry {
@@ -229,6 +230,10 @@ function nextChange(state: ManagerState) {
   });
 }
 
+function isActive(status: SubagentStatus) {
+  return status === "running" || status === "paused";
+}
+
 function runningCount(state: ManagerState) {
   return [...state.entries.values()].filter((entry) => entry.snapshot.status === "running" || entry.restarting === true)
     .length;
@@ -253,7 +258,7 @@ function closeEntryScope(entry: Entry) {
 function pruneSettled(state: ManagerState) {
   if (state.entries.size <= MAX_TRACKED) return;
   const candidates = [...state.entries.values()]
-    .filter((entry) => entry.snapshot.status !== "running" && !state.waitInterest.has(entry.snapshot.id))
+    .filter((entry) => !isActive(entry.snapshot.status) && !state.waitInterest.has(entry.snapshot.id))
     .sort((a, b) => (a.snapshot.settledAt ?? a.snapshot.createdAt) - (b.snapshot.settledAt ?? b.snapshot.createdAt));
   for (const entry of candidates) {
     if (state.entries.size <= MAX_TRACKED) break;
@@ -264,10 +269,26 @@ function pruneSettled(state: ManagerState) {
   }
 }
 
+function clearLiveState(entry: Entry) {
+  delete entry.snapshot.liveAssistant;
+  entry.liveToolMap.clear();
+  entry.snapshot.liveTools = [];
+  entry.snapshot.queued = [];
+  entry.snapshot.pendingQuestions = [];
+}
+
+function pause(entry: Entry) {
+  entry.restarting = false;
+  if (entry.snapshot.status !== "running") return;
+  entry.snapshot.status = "paused";
+  entry.snapshot.userInterrupts++;
+  clearLiveState(entry);
+}
+
 function settle(state: ManagerState, entry: Entry, outcome: RunOutcome) {
   const snapshot = entry.snapshot;
   entry.restarting = false;
-  if (snapshot.status !== "running") return;
+  if (!isActive(snapshot.status)) return;
   snapshot.settledAt = Date.now();
   switch (outcome._tag) {
     case "Completed":
@@ -286,11 +307,7 @@ function settle(state: ManagerState, entry: Entry, outcome: RunOutcome) {
       snapshot.finalText = outcome.partialText ?? "";
       break;
   }
-  delete snapshot.liveAssistant;
-  entry.liveToolMap.clear();
-  snapshot.liveTools = [];
-  snapshot.queued = [];
-  snapshot.pendingQuestions = [];
+  clearLiveState(entry);
   const consumed = (state.waitInterest.get(snapshot.id) ?? 0) > 0;
   notify(state, snapshot.id);
   try {
@@ -308,6 +325,9 @@ function foldEvent(state: ManagerState, entry: Entry, event: SubagentEvent) {
       snapshot.status = "running";
       delete snapshot.settledAt;
       delete snapshot.errorText;
+      break;
+    case "RunPaused":
+      pause(entry);
       break;
     case "RunSettled":
       settle(state, entry, event.outcome);
@@ -438,6 +458,7 @@ function spawn(state: ManagerState, spawnFn: SpawnFn, task: SpawnTask) {
           compacting: false,
           finalText: "",
           turns: 0,
+          userInterrupts: 0,
         },
         session,
         scope,
@@ -447,7 +468,7 @@ function spawn(state: ManagerState, spawnFn: SpawnFn, task: SpawnTask) {
       const pump = Stream.runForEach(session.events, (event) => Effect.sync(() => foldEvent(state, entry, event))).pipe(
         Effect.ensuring(
           Effect.sync(() => {
-            if (entry.snapshot.status === "running")
+            if (isActive(entry.snapshot.status))
               settle(state, entry, {
                 _tag: "Failed",
                 errorText: "Backend event stream ended unexpectedly",
@@ -521,6 +542,7 @@ function restore(
             compacting: false,
             finalText: record.finalText,
             turns: 0,
+            userInterrupts: 0,
           },
           session,
           scope,
@@ -545,7 +567,7 @@ function waitFor(state: ManagerState, ids: ReadonlyArray<string>, onPending?: (p
       while (true) {
         const pending = unique.filter((id) => {
           const snapshot = state.entries.get(id)?.snapshot;
-          return snapshot?.status === "running" && snapshot.pendingQuestions.length === 0;
+          return snapshot !== undefined && isActive(snapshot.status) && snapshot.pendingQuestions.length === 0;
         });
         if (pending.length === 0) return;
         onPending?.(pending);
@@ -564,7 +586,7 @@ function waitFor(state: ManagerState, ids: ReadonlyArray<string>, onPending?: (p
 
 function abortEntry(state: ManagerState, entry: Entry) {
   return Effect.gen(function* () {
-    if (entry.snapshot.status !== "running") return;
+    if (!isActive(entry.snapshot.status)) return;
     const graceful = yield* entry.session.interrupt.pipe(Effect.timeout(STOP_TIMEOUT_MS), Effect.result);
     if (Result.isFailure(graceful)) {
       yield* Effect.sync(() => {
@@ -582,14 +604,14 @@ function cancel(state: ManagerState, ids: ReadonlyArray<string>) {
     const unique = [...new Set(ids)];
     const running = unique
       .map((id) => state.entries.get(id))
-      .filter((entry): entry is Entry => entry?.snapshot.status === "running");
+      .filter((entry): entry is Entry => entry !== undefined && isActive(entry.snapshot.status));
     const runningIds = running.map((entry) => entry.snapshot.id);
     addInterest(state, runningIds);
     const work = Effect.gen(function* () {
       yield* Effect.forEach(running, (entry) => abortEntry(state, entry), {
         concurrency: "unbounded",
       });
-      while (running.some((entry) => entry.snapshot.status === "running")) yield* nextChange(state);
+      while (running.some((entry) => isActive(entry.snapshot.status))) yield* nextChange(state);
     });
     return work.pipe(
       Effect.ensuring(

@@ -95,7 +95,7 @@ function fakeChild(parentPid = process.pid, initialTools = ["read", "bash"]) {
 }
 
 const runEvents = (events: SubagentEvent[]) =>
-  events.filter((event) => event._tag === "RunStarted" || event._tag === "RunSettled");
+  events.filter((event) => event._tag === "RunStarted" || event._tag === "RunPaused" || event._tag === "RunSettled");
 
 test("the child cannot ask the user directly or spawn subagents", () => {
   const child = fakeChild(process.pid, ["read", "ask_user", "subagent_spawn", "ask_parent"]);
@@ -173,6 +173,89 @@ test("a parent compact command compacts the session and replies with token count
       { type: "compacted", id: "c1", tokensBefore: 90_000, estimatedTokensAfter: 9_000 },
     ]);
     assert.deepEqual(runEvents(child.events()), []);
+  } finally {
+    child.dispose();
+  }
+});
+
+test("user-interrupted runs pause instead of failing, update model metadata, and report when resumed", async () => {
+  const child = fakeChild();
+  try {
+    await child.fromParent("fix the test");
+    child.fire("agent_start");
+    child.fire("agent_settled", { aborted: true });
+    child.fire("model_select", {
+      model: { provider: "anthropic", id: "claude-opus-5-5", contextWindow: 1_000_000 },
+      previousModel: undefined,
+      source: "set",
+    });
+    child.fire("input", { text: "continue", source: "interactive" });
+    child.turn("fixed with new model");
+
+    assert.deepEqual(runEvents(child.events()), [
+      { _tag: "RunStarted" },
+      { _tag: "RunPaused" },
+      { _tag: "RunStarted" },
+      { _tag: "RunSettled", outcome: { _tag: "Completed", finalText: "fixed with new model" } },
+    ]);
+    assert.ok(
+      child
+        .events()
+        .some((event) => event._tag === "MetaChanged" && event.meta.modelLabel === "anthropic/claude-opus-5-5"),
+    );
+  } finally {
+    child.dispose();
+  }
+});
+
+test("a parent interrupt settles a running or user-paused run as Interrupted", async () => {
+  const child = fakeChild();
+  try {
+    await child.fromParent("first task");
+    child.fire("agent_start");
+    appendLine(child.paths.inbox, { type: "interrupt" });
+    for (let i = 0; i < 100 && !child.calls.includes("abort"); i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    child.fire("agent_settled", { aborted: true });
+
+    await child.fromParent("second task");
+    child.fire("agent_start");
+    child.fire("agent_settled", { aborted: true });
+    appendLine(child.paths.inbox, { type: "interrupt" });
+    for (let i = 0; i < 100 && runEvents(child.events()).length < 5; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+    assert.deepEqual(runEvents(child.events()), [
+      { _tag: "RunStarted" },
+      { _tag: "RunSettled", outcome: { _tag: "Interrupted" } },
+      { _tag: "RunStarted" },
+      { _tag: "RunPaused" },
+      { _tag: "RunSettled", outcome: { _tag: "Interrupted" } },
+    ]);
+  } finally {
+    child.dispose();
+  }
+});
+
+test("a user-started turn after a failed parent run resumes reporting to the parent", async () => {
+  const child = fakeChild();
+  try {
+    await child.fromParent("fix the test");
+    child.fire("agent_start");
+    child.fire("message_end", {
+      message: { role: "assistant", content: [], stopReason: "error", errorMessage: "rate limited" },
+    });
+    child.fire("agent_settled", { aborted: false });
+
+    child.fire("input", { text: "continue", source: "interactive" });
+    child.turn("fixed after retry");
+
+    assert.deepEqual(runEvents(child.events()), [
+      { _tag: "RunStarted" },
+      { _tag: "RunSettled", outcome: { _tag: "Failed", errorText: "rate limited" } },
+      { _tag: "RunStarted" },
+      { _tag: "RunSettled", outcome: { _tag: "Completed", finalText: "fixed after retry" } },
+    ]);
   } finally {
     child.dispose();
   }

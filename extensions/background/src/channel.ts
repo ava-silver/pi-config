@@ -17,6 +17,17 @@ import type { SubagentEvent } from "./domain.ts";
 
 export const CHANNEL_ENV = "PI_SUBAGENT_CHANNEL";
 const POLL_MS = 150;
+const PARENT_OPEN = "<parent_agent>\n";
+const PARENT_CLOSE = "\n</parent_agent>";
+
+export function wrapParentMessage(text: string): string {
+  return `${PARENT_OPEN}${text}${PARENT_CLOSE}`;
+}
+
+export function unwrapParentMessage(text: string): string | undefined {
+  if (!text.startsWith(PARENT_OPEN) || !text.endsWith(PARENT_CLOSE)) return undefined;
+  return text.slice(PARENT_OPEN.length, -PARENT_CLOSE.length);
+}
 
 export type ParentCommand =
   | { readonly type: "send"; readonly text: string }
@@ -56,6 +67,7 @@ export function appendLine(file: string, value: unknown) {
 
 const EVENT_TAGS = new Set<SubagentEvent["_tag"]>([
   "RunStarted",
+  "RunPaused",
   "RunSettled",
   "UserMessage",
   "AssistantDelta",

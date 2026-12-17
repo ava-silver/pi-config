@@ -266,7 +266,7 @@ class BackgroundDashboard implements Component {
       const row = rows.find(
         (r): r is Extract<FlatRow, { kind: "item" }> => r.kind === "item" && r.selIdx === this.selIdx,
       );
-      if (row?.item.status === "running") row.provider.kill?.(row.item.id);
+      if (row?.item.status === "running" || row?.item.status === "paused") row.provider.kill?.(row.item.id);
       return;
     }
   }
@@ -295,7 +295,9 @@ class BackgroundDashboard implements Component {
     lines.push(truncateToWidth(`  ${headerLeft}${" ".repeat(headerPad)}${headerRight}  `, width));
 
     // Top border
-    const settled = rows.filter((r) => r.kind === "item" && r.item.status !== "running").length;
+    const settled = rows.filter(
+      (r) => r.kind === "item" && r.item.status !== "running" && r.item.status !== "paused",
+    ).length;
     const bLabel = ` tasks · ${settled}/${total} settled `;
     const bLabelW = visibleWidth(bLabel);
     const borderInner =

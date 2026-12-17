@@ -65,8 +65,10 @@ export interface TerminalBackendOptions {
 
 interface TerminalState {
   closed: boolean;
-  /** A run was requested or started and has not settled. */
+  /** A run was requested or started and has not settled or paused. */
   active: boolean;
+  /** The user interrupted an active run in the child terminal and it has not resumed or settled. */
+  paused: boolean;
   /** The current terminal's pi reported a run start. */
   runStarted: boolean;
   address: string | undefined;
@@ -76,6 +78,25 @@ interface TerminalState {
   meta: SubagentMeta;
   settleWaiters: Array<() => void>;
   compactions: Map<string, (reply: CompactionReply) => void>;
+}
+
+function piCommandArgs(
+  task: SpawnTask,
+  sessionFile: string | undefined,
+  model: { readonly provider: string; readonly id: string } | undefined,
+  thinking: string | undefined,
+): string[] {
+  return [
+    ...(sessionFile
+      ? ["--session", sessionFile]
+      : [
+          "--name",
+          task.title,
+          ...(model ? ["--model", `${model.provider}/${model.id}`] : []),
+          ...(thinking ? ["--thinking", thinking] : []),
+        ]),
+    task.parent.projectTrusted ? "--approve" : "--no-approve",
+  ];
 }
 
 const makeTerminalSession = (
@@ -97,6 +118,7 @@ const makeTerminalSession = (
     const state: TerminalState = {
       closed: false,
       active: false,
+      paused: false,
       runStarted: false,
       address: undefined,
       dir: undefined,
@@ -115,10 +137,16 @@ const makeTerminalSession = (
       if (state.closed) return;
       if (event._tag === "RunStarted") {
         state.active = true;
+        state.paused = false;
         state.runStarted = true;
+      }
+      if (event._tag === "RunPaused") {
+        state.active = false;
+        state.paused = true;
       }
       if (event._tag === "RunSettled") {
         state.active = false;
+        state.paused = false;
         for (const waiter of state.settleWaiters.splice(0)) waiter();
       }
       if (event._tag === "MetaChanged") {
@@ -129,7 +157,7 @@ const makeTerminalSession = (
     };
     const exited = () => {
       state.address = undefined;
-      if (state.active)
+      if (state.active || state.paused)
         emit({ _tag: "RunSettled", outcome: { _tag: "Failed", errorText: "The subagent's pi exited." } });
     };
     const removeChannel = () => {
@@ -155,18 +183,9 @@ const makeTerminalSession = (
         if (isCompactionReply(value)) state.compactions.get(value.id)?.(value);
         else if (isSubagentEvent(value)) emit(value);
       });
-      const piArgs = [
-        ...(state.sessionFile
-          ? ["--session", state.sessionFile]
-          : [
-              "--name",
-              task.title,
-              ...(model ? ["--model", `${model.provider}/${model.id}`] : []),
-              ...(thinking ? ["--thinking", thinking] : []),
-            ]),
-        task.parent.projectTrusted ? "--approve" : "--no-approve",
-      ];
+      const piArgs = piCommandArgs(task, state.sessionFile, model, thinking);
       state.active = first.type === "send";
+      state.paused = false;
       state.runStarted = false;
       try {
         state.address = await host.start({
@@ -195,9 +214,12 @@ const makeTerminalSession = (
 
     const liveness = setInterval(() => {
       const address = state.address;
-      if (!address || !state.active) return;
+      if (!address || (!state.active && !state.paused)) return;
       void host.isLive(address).then((live) => {
-        if (!live && state.address === address) lost();
+        if (!live && state.address === address) {
+          if (state.active) lost();
+          else exited();
+        }
       });
     }, LIVENESS_MS);
 
@@ -241,6 +263,7 @@ const makeTerminalSession = (
             if (state.closed) throw new Error("Subagent session is closed.");
             if (state.address && (state.active || (await host.isLive(state.address)))) {
               state.active = true;
+              state.paused = false;
               command({ type: "send", text });
               return;
             }
@@ -293,7 +316,7 @@ const makeTerminalSession = (
           catch: toSendError,
         }),
       interrupt: Effect.promise(async () => {
-        if (!state.active || state.closed) return;
+        if ((!state.active && !state.paused) || state.closed) return;
         if (!state.address || !(await host.isLive(state.address))) return exited();
         const settled = new Promise<void>((resolve) => {
           state.settleWaiters.push(resolve);
