@@ -3,3 +3,35 @@ printWidth = 120
 useTabs = false
 ignorePatterns = ["trajectory/**", "tools/oxlint/**"]
 flavor = "oxfmt"
+
+[lint]
+typeAware = true
+ignorePatterns = ["trajectory/**", "tools/oxlint/**"]
+plugins = ["./tools/oxlint/rules/index.ts"]
+
+[lint.rules]
+complexity = ["error", 30]
+max-depth = ["error", 4]
+max-lines-per-function = ["error", 250]
+max-nested-callbacks = ["error", 4]
+max-params = ["error", 5]
+max-statements = ["error", 40]
+no-control-regex = "off"
+"anti-slop/no-chained-type-assertions" = "error"
+"anti-slop/no-known-value-widening" = "error"
+"anti-slop/no-module-mocking" = "error"
+"anti-slop/no-object-parameters" = "error"
+"anti-slop/no-reflect-apply" = "error"
+"anti-slop/no-reflect-get" = "error"
+"anti-slop/no-unknown-returns" = "error"
+"anti-slop/no-unknown-type-aliases" = "error"
+"anti-slop/no-widen-then-assert" = "error"
+"anti-slop/no-unknown-parameters" = "off"
+"anti-slop/require-safety-comment-for-type-assertion" = "off"
+"anti-slop/no-unsafe-dictionary-type" = "off"
+"anti-slop/no-runtime-typeof" = ["warn", { allowInTypeGuards = true }]
+"anti-slop/no-shape-in-symbol-names" = "warn"
+
+[[lint.overrides]]
+files = ["**/*.test.ts"]
+rules = { "@typescript-eslint/no-floating-promises" = "off", "@typescript-eslint/unbound-method" = "off", "anti-slop/no-chained-type-assertions" = "off", "anti-slop/no-unknown-returns" = "off", "anti-slop/no-known-value-widening" = "off" }

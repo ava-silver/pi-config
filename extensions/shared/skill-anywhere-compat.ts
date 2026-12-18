@@ -16,7 +16,7 @@ export function installMidLineSlashTrigger(): void {
   if (prototype.__skillAnywherePatched) return;
 
   // The wrapper invokes this private method with the active editor receiver.
-  // oxlint-disable-next-line typescript/unbound-method
+  // eslint-disable-next-line @typescript-eslint/unbound-method
   const setTriggers = prototype.setAutocompleteTriggerCharacters;
   if (typeof setTriggers !== "function") {
     throw new Error("The installed Pi TUI does not support the skill-anywhere editor compatibility patch.");

@@ -32,7 +32,7 @@ export interface SessionEntry {
   id?: string;
   parentId?: string | null;
   timestamp?: string;
-  // oxlint-disable-next-line typescript/no-explicit-any -- session JSON is untyped
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- session JSON is untyped
   [key: string]: any;
 }
 

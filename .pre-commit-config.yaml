@@ -15,8 +15,8 @@ repos:
         language: system
         pass_filenames: false
         files: ^extensions/.*\.(cjs|js|json|jsonc|jsx|mjs|ts|tsx)$
-      - id: oxlint-pi-extensions
-        name: oxlint pi extensions
+      - id: lint-pi-extensions
+        name: lint pi extensions
         entry: bun --cwd extensions run lint
         language: system
         pass_filenames: false

@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/unbound-method -- patches prototype methods and calls the originals with .call(this) */
 import {
   CustomMessageComponent,
   type ExtensionAPI,
