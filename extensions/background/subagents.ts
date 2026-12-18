@@ -46,7 +46,12 @@ import { COMPACT_ROW } from "../shared/compact-row.ts";
 import { toolCall } from "../shared/tool-call.ts";
 import { formatCompactTokens, formatContextUtilization } from "../shared/context-utilization.ts";
 import { processIsRunning, unwrapParentMessage } from "./src/channel.ts";
-import { registerBackgroundCost, registerTransientSegment } from "../shared/footer-segments.ts";
+import {
+  registerBackgroundCost,
+  registerTransientSegment,
+  STATUS_PILL,
+  statusCounts,
+} from "../shared/footer-segments.ts";
 import { resolveStandaloneChildProjectTrust } from "../shared/child-session.ts";
 import { MAX_TRACKED, SubagentManager, type SubagentManagerShape } from "./src/manager.ts";
 import {
@@ -308,16 +313,9 @@ function createSubagentController(pi: ExtensionAPI): SubagentController {
     const paused = subs.filter((snap) => snap.status === "paused").length;
     const failed = subs.filter((snap) => snap.status === "error").length;
     const done = subs.length - running - paused - failed;
-    const parts: string[] = [];
-    if (running > 0) parts.push(`${running} running`);
-    if (paused > 0) parts.push(`${paused} paused`);
-    if (done > 0) parts.push(`${done} done`);
-    if (failed > 0) parts.push(`${failed} failed`);
-    const bg = failed > 0 ? "#e78284" : running > 0 ? "#81c8be" : paused > 0 ? "#e5c890" : "#a6d189";
     registerTransientSegment(pi.events, "subagents", {
-      text: parts.join(" · "),
-      bg,
-      fg: "#1e2030",
+      text: `\u{F06A9} ${statusCounts({ running, paused, done, failed })}`,
+      ...STATUS_PILL,
     });
   };
   const deliverResult = (snap: SubagentSnapshot) => {

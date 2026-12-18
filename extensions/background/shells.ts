@@ -26,7 +26,7 @@ import {
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { registerTransientSegment } from "../shared/footer-segments.ts";
+import { registerTransientSegment, STATUS_PILL, statusCounts } from "../shared/footer-segments.ts";
 import { killProcessTree } from "../shared/process-tree.ts";
 import { toolCall } from "../shared/tool-call.ts";
 import type { BackgroundHub } from "./src/hub.ts";
@@ -273,15 +273,10 @@ function createShellManager(events: EventBus): ShellManager {
     }
     const running = visible.filter((terminal) => terminal.status === "running").length;
     const failed = visible.filter((terminal) => terminal.status === "error").length;
-    const parts = [
-      running > 0 ? `${running} running` : undefined,
-      visible.length - running - failed > 0 ? `${visible.length - running - failed} done` : undefined,
-      failed > 0 ? `${failed} failed` : undefined,
-    ].filter((part): part is string => part !== undefined);
+    const done = visible.length - running - failed;
     registerTransientSegment(events, "terminals", {
-      text: `$ ${parts.join(" · ")}`,
-      bg: failed > 0 ? "#e78284" : running > 0 ? "#81c8be" : "#a6d189",
-      fg: "#1e2030",
+      text: `$ ${statusCounts({ running, paused: 0, done, failed })}`,
+      ...STATUS_PILL,
     });
   };
   const notifyListeners = () => {

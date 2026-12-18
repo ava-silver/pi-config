@@ -12,13 +12,40 @@ import type { EventBus } from "@earendil-works/pi-coding-agent";
 import { isRecord } from "./guards.ts";
 
 export type TransientSegment = {
-  /** Visible text — plain, no ANSI codes. Padded with spaces by the renderer. */
+  /** Visible text. Plain, except for spans built with `statusCounts`. Padded with spaces by the renderer. */
   text: string;
   /** Hex background color for the segment, e.g. "#81c8be". */
   bg: string;
   /** Hex foreground color for the text, e.g. "#232634". */
   fg: string;
 };
+
+/** Neutral pill colors for status counts, so each status color stands out. */
+export const STATUS_PILL = { bg: "#414559", fg: "#c6d0f5" } as const;
+
+const STATUS_COLORS = { running: "#8caaee", paused: "#e5c890", done: "#a6d189", failed: "#e78284" } as const;
+
+const fgAnsi = (hex: string): string => {
+  const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+  return `\x1b[38;2;${r};${g};${b}m`;
+};
+
+const STATUS_ICONS = {
+  running: "\u{F040A}",
+  paused: "\u{F03E4}",
+  done: "\u{F012C}",
+  failed: "\u{F0156}",
+} as const;
+
+/** Colored icon + count for each nonzero status, e.g. "▶ 1  ✓ 4  ✗ 1". */
+export function statusCounts(counts: Record<keyof typeof STATUS_ICONS, number>): string {
+  return (Object.keys(STATUS_ICONS) as (keyof typeof STATUS_ICONS)[])
+    .filter((status) => counts[status] > 0)
+    .map(
+      (status) => `${fgAnsi(STATUS_COLORS[status])}${STATUS_ICONS[status]} ${counts[status]}${fgAnsi(STATUS_PILL.fg)}`,
+    )
+    .join(" ");
+}
 
 const SEGMENT_CHANNEL = "footer-segments:segment";
 const COST_CHANNEL = "footer-segments:background-cost";
