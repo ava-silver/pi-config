@@ -389,7 +389,10 @@ function createShellManager(events: EventBus): ShellManager {
           !killed || terminal.killNotify,
         );
       };
-      proc.on("close", (code: number | null) => settle(code));
+      // A signal-killed process has no exit code; report it the way a shell does (128 + signal number).
+      proc.on("close", (code: number | null, signal: NodeJS.Signals | null) =>
+        settle(code ?? (signal ? 128 + os.constants.signals[signal] : null)),
+      );
       proc.on("error", (error: Error) => settle(null, error));
       return terminal;
     } finally {
@@ -508,6 +511,7 @@ function registerShellTools(pi: ExtensionAPI, shells: ShellManager) {
       } catch {
         throw new Error(`working_dir is not a directory: ${cwd}`);
       }
+      if (!params.command.trim()) throw new Error("command must not be empty.");
       const title = params.title.trim().slice(0, 160) || "terminal";
       if (signal?.aborted) throw new Error("Terminal run aborted.");
       const terminal = await shells.spawn({ command: params.command, title, cwd });
@@ -572,7 +576,7 @@ function shellTaskKind(shells: ShellManager): TaskKind {
       const lines = terminals.map((terminal) =>
         shells.kill(terminal, false)
           ? `Killed ${terminal.id} "${terminal.title}".${artifactNotice(terminal) ? ` ${artifactNotice(terminal)}` : ""}`
-          : `${terminal.id} "${terminal.title}" was already ${terminal.status}.`,
+          : `${terminal.id} "${terminal.title}" ${terminal.status === "running" ? "is already being killed" : `was already ${terminal.status}`}.`,
       );
       await Promise.all(terminals.map((terminal) => terminal.settled));
       shells.refresh();

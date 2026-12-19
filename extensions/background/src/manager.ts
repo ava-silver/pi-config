@@ -607,11 +607,12 @@ async function abortEntry(state: ManagerState, entry: Entry) {
   if (!isActive(entry.snapshot.status)) return;
   const settledInTime = await settlesWithin(entry.session.interrupt(), STOP_TIMEOUT_MS);
   if (state.disposed || !isActive(entry.snapshot.status)) return;
-  settle(state, entry, { _tag: "Interrupted" });
-  entry.snapshot.errorText = settledInTime
-    ? "Run was aborted; session was force-disposed"
-    : "Abort deadline exceeded; session was force-disposed";
-  notify(state, entry.snapshot.id);
+  settle(state, entry, {
+    _tag: "Failed",
+    errorText: settledInTime
+      ? "Run was aborted; session was force-disposed"
+      : "Abort deadline exceeded; session was force-disposed",
+  });
   await closeSession(entry.session);
 }
 

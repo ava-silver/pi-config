@@ -1,6 +1,6 @@
 // `wait` tool: wait for a delay, until a polled shell command meets a condition, or until listed
 // background tasks (subagents, shells, waits) settle, without spending a model turn per check.
-// A wait blocks by default and a steering message ends it early. With `blocking: false` in an
+// A wait blocks by default. With `blocking: false` in an
 // interactive session it runs in the background, shows in the background picker, and wakes the
 // agent with its result. Terminal subagents and non-interactive runs always block. Background waits
 // survive /reload: they restart with the same ID and deadline. The first long `sleep` in a bash
@@ -600,6 +600,7 @@ export function setupWaits(
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       if (params.command !== undefined && params.ids !== undefined)
         throw new Error("Provide either command or ids, not both.");
+      if (params.command?.trim() === "") throw new Error("command must not be empty. Omit it for a plain delay.");
       if (params.command === undefined && (params.until !== undefined || params.interval_seconds !== undefined))
         throw new Error(
           'until and interval_seconds apply only with command. To watch a shell\'s output, poll its log: command: "rg -q Listening <log path>".',
