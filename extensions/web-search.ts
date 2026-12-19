@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { toolCall } from "./shared/tool-call.ts";
 
@@ -101,6 +101,16 @@ function formatResults(queryData: QueryResultData[], raw: boolean, fetchId?: str
   return sections.join("\n\n");
 }
 
+// Tools that pi-web-access registers. Pi picks a tool's renderer when it builds the row, so a restored
+// session must see them registered before its history renders.
+const WEB_ACCESS_TOOLS = new Set(["source_check", "fetch_content", "get_search_content"]);
+
+export const hasWebAccessCalls = (entries: SessionEntry[]): boolean =>
+  entries.some(
+    (entry) =>
+      entry.type === "message" && entry.message.role === "toolResult" && WEB_ACCESS_TOOLS.has(entry.message.toolName),
+  );
+
 export default function webSearch(pi: ExtensionAPI): void {
   // Load pi-web-access in the background; don't block startup on it.
   // Register its extra tools (source_check, fetch_content, etc.) just before the first agent turn.
@@ -109,10 +119,10 @@ export default function webSearch(pi: ExtensionAPI): void {
     if (webAccessRegistered) return;
     webAccessRegistered = true;
     const loading = getWebAccess().then((webAccess) => webAccess.register(pi));
-    if (ctx.mode === "tui") {
+    if (ctx.mode === "tui" && !hasWebAccessCalls(ctx.sessionManager.getBranch())) {
       // Loading the optional web-access package can take several seconds. Do
       // not make the interactive prompt wait for it; web_search still loads it
-      // on first use.
+      // on first use. Restored sessions with web-access calls wait, so their rows render compactly.
       void loading.catch(() => {
         webAccessRegistered = false;
       });
