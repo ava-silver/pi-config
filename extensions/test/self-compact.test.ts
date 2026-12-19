@@ -34,7 +34,7 @@ function setup(summarize: Summarize = () => Promise.resolve({ text: "the summary
     tokens: number | null,
     text?: string,
     timing?: "now" | "after_reply",
-    mode?: "summarize" | "handoff",
+    mode: "summarize" | "handoff" = "summarize",
   ) => tools.get("compact_context")!.execute(id, { mode, text, timing }, undefined, undefined, ctx(tokens) as never);
   const endTurn = (
     toolCallIds: string[],
@@ -182,6 +182,14 @@ test("a handoff replaces the context with the model's text, keeps nothing, and q
   assert.match(content, /session_search/);
   assert.match(content, /<user_message>\nplease finish the PR\n<\/user_message>/);
   assert.doesNotMatch(content, /first ask/);
+});
+
+test("a handoff is allowed at any context size, a summary is not", async () => {
+  const { callTool, endTurn } = setup();
+  await assert.rejects(callTool("s1", 5_000, "focus"), /needs at least 100,000/);
+  await callTool("h1", 5_000, "small handoff", undefined, "handoff");
+  await callTool("h2", null, "unknown-size handoff", undefined, "handoff");
+  assert.equal((await endTurn(["h1"]))?.entries?.[0]?.type, "compaction");
 });
 
 test("a handoff without a user message in context omits the quote", async () => {

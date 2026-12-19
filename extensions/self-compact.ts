@@ -165,7 +165,7 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
     pi.registerTool({
       name: TOOL_NAME,
       label: "Compact context",
-      description: `Replace your conversation history so later turns run on a smaller context. Mode "handoff" replaces it with the text you write (no summarizer runs); mode "summarize" (default) has a summarizer write it and keeps roughly the last ${DEFAULT_COMPACTION_SETTINGS.keepRecentTokens.toLocaleString("en-US")} tokens verbatim. It is refused below ${MIN_CONTEXT_TOKENS.toLocaleString("en-US")} context tokens; tool results report your context size once it passes that.`,
+      description: `Replace your conversation history so later turns run on a smaller context. Mode "handoff" replaces it with the text you write (no summarizer runs). Mode "summarize" has a summarizer write it and keeps roughly the last ${DEFAULT_COMPACTION_SETTINGS.keepRecentTokens.toLocaleString("en-US")} tokens verbatim; it is refused below ${MIN_CONTEXT_TOKENS.toLocaleString("en-US")} context tokens, because a smaller context costs more to summarize than it saves. Tool results report your context size once it passes that.`,
       promptSnippet: "Compact your own context at a natural stopping point",
       promptGuidelines: [
         "Use compact_context when you finish a phase of work and the next phase needs little of the earlier detail, especially right before a long wait on CI, deployments, or subagents. Do not use it in the middle of a task whose exact earlier output you still need.",
@@ -173,12 +173,10 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
         'Use compact_context timing "now" before work that continues in this run, such as a blocking wait. Use "after_reply" when you are about to end your reply, such as before a non-blocking wait.',
       ],
       parameters: Type.Object({
-        mode: Type.Optional(
-          Type.Union([Type.Literal("summarize"), Type.Literal("handoff")], {
-            description:
-              '"summarize" (default) has a summarizer condense the conversation. "handoff" replaces it with exactly the text you provide.',
-          }),
-        ),
+        mode: Type.Union([Type.Literal("summarize"), Type.Literal("handoff")], {
+          description:
+            '"handoff" replaces the conversation with exactly the text you provide. "summarize" has a summarizer condense it and is refused below the minimum context size.',
+        }),
         text: Type.Optional(
           Type.String({
             description: `In "handoff" mode (required): the full continuation prompt, at most ${MAX_HANDOFF_CHARS.toLocaleString("en-US")} characters. In "summarize" mode: what the summary should focus on.`,
@@ -195,11 +193,11 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
         return toolCall(theme, TOOL_NAME, { details: [args.mode, args.timing], body: args.text });
       },
       execute(toolCallId, params, _signal, _onUpdate, ctx) {
-        const mode = params.mode ?? "summarize";
+        const { mode } = params;
         const handoffError = mode === "handoff" ? validateHandoff(params.text) : undefined;
         if (handoffError) return Promise.reject(new Error(`Not compacted: ${handoffError}`));
         const tokens = ctx.getContextUsage()?.tokens ?? null;
-        if (tokens === null || tokens < MIN_CONTEXT_TOKENS) {
+        if (mode === "summarize" && (tokens === null || tokens < MIN_CONTEXT_TOKENS)) {
           const size = tokens === null ? "unknown" : `${tokens.toLocaleString("en-US")} tokens`;
           return Promise.reject(
             new Error(
