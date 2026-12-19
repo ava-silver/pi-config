@@ -12,7 +12,7 @@
  */
 
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
-import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, AgentSessionEvent, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createParentQuestions } from "../ask-parent.ts";
 import type { EventSink, SpawnTask, SubagentMeta, SubagentSession } from "../domain.ts";
@@ -47,7 +47,7 @@ function lastAssistantMessage(session: AgentSession): AssistantMessage | undefin
 
 interface ChildSessionSetup {
   task: SpawnTask;
-  model: Model<any> | undefined;
+  model: Model<any>;
   thinkingLevel: ThinkingLevel | undefined;
   askParentTool: ParentQuestions["tool"];
   sessionFilePath?: string;
@@ -66,7 +66,7 @@ async function createChildSession(setup: ChildSessionSetup) {
         : SessionManager.create(setup.task.cwd),
       settingsManager,
       resourceLoader: loader,
-      ...(setup.model === undefined ? {} : { model: setup.model }),
+      model: setup.model,
       ...(setup.thinkingLevel === undefined ? {} : { thinkingLevel: setup.thinkingLevel }),
       customTools: [setup.askParentTool],
       ...childToolPolicy(),
@@ -256,13 +256,32 @@ async function compactPiSession(session: AgentSession, control: SessionControl, 
   }
 }
 
+const requireModel = (model: Model<any> | undefined) => {
+  if (!model) throw new Error("No model to run the subagent on.");
+  return model;
+};
+
+/**
+ * The model a saved session last ran on, from the parent's registry. A child session's own registry lacks
+ * extension-provided providers when it restores the model, so Pi would silently pick another provider's default.
+ */
+export function recordedModel(registry: ModelRegistry, sessionFilePath: string, cwd: string) {
+  const recorded = SessionManager.open(sessionFilePath, undefined, cwd).buildSessionContext().model;
+  if (!recorded) throw new Error("The saved subagent session records no model.");
+  const model = registry.find(recorded.provider, recorded.modelId);
+  if (!model)
+    throw new Error(`Unknown model "${recorded.provider}/${recorded.modelId}" in the saved subagent session.`);
+  return model;
+}
+
 async function makePiSession(task: SpawnTask, onEvent: EventSink, sessionFilePath?: string): Promise<SubagentSession> {
   const registry = task.parent.modelRegistry;
   if (!registry) throw new Error("pi backend requires the parent session's model registry.");
-  // A resumed session keeps the model and thinking level its file records.
-  let model: Model<any> | undefined;
+  let model: Model<any>;
   try {
-    model = sessionFilePath ? undefined : resolveChildModel(registry, task.model, task.parent.inheritedModel);
+    model = sessionFilePath
+      ? recordedModel(registry, sessionFilePath, task.cwd)
+      : requireModel(resolveChildModel(registry, task.model, task.parent.inheritedModel));
   } catch (error) {
     throw new Error(boundedError(error), { cause: error });
   }
