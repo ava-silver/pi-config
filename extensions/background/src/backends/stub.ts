@@ -29,7 +29,7 @@ const STUB_DIR = path.join(os.tmpdir(), "subagents-stub");
 let sessionCounter = 0;
 
 export function makeStubSpawn(profile: StubProfile): (task: SpawnTask, onEvent: EventSink) => Promise<SubagentSession> {
-  return async (task, onEvent) => makeStubSession(profile, task, onEvent);
+  return (task, onEvent) => Promise.resolve(makeStubSession(profile, task, onEvent));
 }
 
 function firstLine(text: string): string {
@@ -87,7 +87,7 @@ function makeStubSession(profile: StubProfile, task: SpawnTask, onEvent: EventSi
 
   const askParent = (questionId: string, question: string, signal: AbortSignal) =>
     new Promise<string>((resolve, reject) => {
-      const onAbort = () => reject(signal.reason);
+      const onAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason)));
       signal.addEventListener("abort", onAbort, { once: true });
       state.question = {
         id: questionId,
@@ -185,12 +185,13 @@ function makeStubSession(profile: StubProfile, task: SpawnTask, onEvent: EventSi
     state.active = { controller, done };
   };
 
-  const submit = async (text: string) => {
-    if (state.closed) throw new Error("Subagent session is closed.");
+  const submit = (text: string) => {
+    if (state.closed) return Promise.reject(new Error("Subagent session is closed."));
     state.pending.push(text);
     // Show the queued steer line until the current turn finishes.
     if (state.active) emit({ _tag: "QueueChanged", queued: queuedView() });
     else startNext();
+    return Promise.resolve();
   };
 
   // Announce metadata, then kick off the initial run.
@@ -205,11 +206,13 @@ function makeStubSession(profile: StubProfile, task: SpawnTask, onEvent: EventSi
   return {
     meta: () => state.meta,
     send: submit,
-    async answer(questionId, text) {
-      if (state.question?.id !== questionId) throw new Error(`Stub question "${questionId}" is no longer pending.`);
+    answer(questionId, text) {
+      if (state.question?.id !== questionId)
+        return Promise.reject(new Error(`Stub question "${questionId}" is no longer pending.`));
       state.question.answer(text);
+      return Promise.resolve();
     },
-    compact: async () => ({ tokensBefore: 50_000, estimatedTokensAfter: 5_000 }),
+    compact: () => Promise.resolve({ tokensBefore: 50_000, estimatedTokensAfter: 5_000 }),
     async interrupt() {
       // Drop queued prompts so interrupting cannot immediately start another
       // turn, then stop the active turn.

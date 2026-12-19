@@ -14,7 +14,7 @@ const entry = (id: string, role: "user" | "assistant" | "toolResult", chars: num
     messages: [{ role, content: [{ type: "text", text: "x".repeat(chars) }] }],
   }) as unknown as ContextEntry;
 
-function setup(summarize: Summarize = async () => ({ text: "the summary", usage })) {
+function setup(summarize: Summarize = () => Promise.resolve({ text: "the summary", usage })) {
   const tools = new Map<string, ToolDefinition>();
   type Handler = (event: unknown, ctx: unknown) => Promise<TurnEndEventResult | undefined> | void;
   const handlers = new Map<string, Handler>();
@@ -43,7 +43,7 @@ function setup(summarize: Summarize = async () => ({ text: "the summary", usage 
         continue: false,
         toolResults: toolCallIds.map((toolCallId) => ({ toolCallId })),
         context: { contextEntries },
-      } as unknown as TurnEndEvent,
+      },
       ctx(null),
     );
   const settle = async (outcome: TurnEndEvent["outcome"] = "completed") => {
@@ -82,9 +82,9 @@ test("compaction is refused below 100k context tokens", async () => {
 
 test("a compaction request replaces the context with a summary at the end of the turn", async () => {
   let seenInstructions: string | undefined;
-  const { callTool, endTurn } = setup(async (_messages, instructions) => {
+  const { callTool, endTurn } = setup((_messages, instructions) => {
     seenInstructions = instructions;
-    return { text: "the summary", usage };
+    return Promise.resolve({ text: "the summary", usage });
   });
   await callTool("c1", 150_000, "keep PR #12");
 
@@ -99,9 +99,7 @@ test("a compaction request replaces the context with a summary at the end of the
 });
 
 test("a failed summary leaves the context and tells the model", async () => {
-  const { callTool, endTurn } = setup(async () => {
-    throw new Error("rate limited");
-  });
+  const { callTool, endTurn } = setup(() => Promise.reject(new Error("rate limited")));
   await callTool("c1", 150_000);
   const result = await endTurn(["c1"]);
   assert.deepEqual(
@@ -120,9 +118,9 @@ test("an aborted turn drops the request", async () => {
 
 test("a compaction keeps the most recent 20k tokens and summarizes the rest", async () => {
   let summarizedChars = 0;
-  const { callTool, endTurn } = setup(async (messages) => {
+  const { callTool, endTurn } = setup((messages) => {
     summarizedChars = JSON.stringify(messages).length;
-    return { text: "the summary", usage };
+    return Promise.resolve({ text: "the summary", usage });
   });
   await callTool("c1", 150_000);
   const old = [entry("u1", "user", 400_000), entry("a1", "assistant", 400_000)];

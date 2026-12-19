@@ -67,7 +67,7 @@ test("returns undefined for empty rules", async () => {
 test("check function can allow a command", async () => {
   const rule: BlockRule = {
     commands: ["gh"],
-    check: async () => undefined,
+    check: () => Promise.resolve(undefined),
   };
   assert.equal(await findBlockedCommand("gh pr view 123", [rule], ctx), undefined);
 });
@@ -75,7 +75,7 @@ test("check function can allow a command", async () => {
 test("check function can block with a dynamic reason", async () => {
   const rule: BlockRule = {
     commands: ["gh"],
-    check: async () => "blocked by dynamic check",
+    check: () => Promise.resolve("blocked by dynamic check"),
   };
   assert.equal(await findBlockedCommand("gh pr merge", [rule], ctx), "blocked by dynamic check");
 });
@@ -84,9 +84,9 @@ test("check function receives the full command string", async () => {
   let received: string | undefined;
   const rule: BlockRule = {
     commands: ["gh"],
-    check: async (command) => {
+    check: (command) => {
       received = command;
-      return undefined;
+      return Promise.resolve(undefined);
     },
   };
   await findBlockedCommand("echo a; gh pr merge && echo done", [rule], ctx);
@@ -130,7 +130,7 @@ test("extension allows bazel via bash tool", async () => {
       toolCallId: "test",
       toolName: "bash",
       input: { command: "bazel build //src:lib" },
-    } as ToolCallEvent,
+    },
     ctx,
   );
   assert.equal(result, undefined);
@@ -139,7 +139,7 @@ test("extension allows bazel via bash tool", async () => {
 test("extension allows go build via bash tool", async () => {
   const handler = createExtensionHandler();
   const result = await handler(
-    { type: "tool_call", toolCallId: "test", toolName: "bash", input: { command: "go build ./..." } } as ToolCallEvent,
+    { type: "tool_call", toolCallId: "test", toolName: "bash", input: { command: "go build ./..." } },
     ctx,
   );
   assert.equal(result, undefined);
@@ -153,7 +153,7 @@ test("extension allows bzl via background_shell_run", async () => {
       toolCallId: "test",
       toolName: "background_shell_run",
       input: { command: "bzl test //src:lib" },
-    } as ToolCallEvent,
+    },
     ctx,
   );
   assert.equal(result, undefined);
@@ -167,7 +167,7 @@ test("extension allows gh api merge", async () => {
       toolCallId: "test",
       toolName: "bash",
       input: { command: "gh api repos/org/repo/pulls/123/merge -X PUT" },
-    } as ToolCallEvent,
+    },
     ctx,
   );
   assert.equal(result, undefined);
@@ -176,7 +176,7 @@ test("extension allows gh api merge", async () => {
 test("extension allows explicit gh pr merge target", async () => {
   const handler = createExtensionHandler();
   const result = await handler(
-    { type: "tool_call", toolCallId: "test", toolName: "bash", input: { command: "gh pr merge 123" } } as ToolCallEvent,
+    { type: "tool_call", toolCallId: "test", toolName: "bash", input: { command: "gh pr merge 123" } },
     ctx,
   );
   assert.equal(result, undefined);
@@ -185,7 +185,7 @@ test("extension allows explicit gh pr merge target", async () => {
 test("extension allows gh pr view", async () => {
   const handler = createExtensionHandler();
   const result = await handler(
-    { type: "tool_call", toolCallId: "test", toolName: "bash", input: { command: "gh pr view 123" } } as ToolCallEvent,
+    { type: "tool_call", toolCallId: "test", toolName: "bash", input: { command: "gh pr view 123" } },
     ctx,
   );
   assert.equal(result, undefined);

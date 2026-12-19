@@ -74,6 +74,8 @@ import {
 import { createDeferredResultDelivery } from "./src/result-delivery.ts";
 import { openTakeoverView } from "./src/ui/takeover.ts";
 import type { BackgroundHub } from "./src/hub.ts";
+import { isRecord } from "../shared/guards.ts";
+import { isString } from "./src/guards.ts";
 import { TASK_SECTION_SEPARATOR, type BackgroundTasks, type TaskKind, untilAborted } from "./src/tasks.ts";
 
 const SUBAGENT_OUTPUT_MAX_BYTES = 24 * 1024;
@@ -127,7 +129,7 @@ async function disposeLegacySavedSessions(sessionId?: string): Promise<boolean> 
   const saved = ids.flatMap((id) => legacy.get(id) ?? []);
   if (saved.length === 0) return false;
   for (const id of ids) legacy.delete(id);
-  await Promise.allSettled(saved.map((entry) => entry.runtime?.dispose()));
+  await Promise.allSettled(saved.map((entry) => entry.runtime?.dispose() ?? Promise.resolve()));
   return true;
 }
 
@@ -136,6 +138,9 @@ export function hasLiveSubagentOwner(records: Iterable<PersistedSubagent>, ignor
     (record) => record.status === "running" && record.ownerPid !== ignorePid && processIsRunning(record.ownerPid),
   );
 }
+
+const isRestorable = (data: unknown): data is PersistedSubagent =>
+  isRecord(data) && isString(data.id) && isRecord(data.meta) && isString(data.meta.sessionFilePath);
 
 /**
  * Subagent records to restore from a session branch, after resets and
@@ -146,16 +151,13 @@ export function restorableSubagents(branch: ReadonlyArray<{ type: string; custom
   let highestId = 0;
   for (const entry of branch) {
     if (entry.type !== "custom" || entry.customType !== SUBAGENT_STATE_ENTRY) continue;
-    const record = entry.data as
-      | (Partial<PersistedSubagent> & Partial<PersistedReset> & Partial<PersistedRemoval>)
-      | undefined;
-    if (record?.version !== 1) continue;
-    const idNumber = Number(/^sa-(\d+)$/.exec(record.id ?? "")?.[1] ?? 0);
-    highestId = Math.max(highestId, idNumber);
-    if (record.reset === true) records.clear();
-    else if (record.removed === true && typeof record.id === "string") records.delete(record.id);
-    else if (typeof record.id === "string" && typeof record.meta?.sessionFilePath === "string")
-      records.set(record.id, record as PersistedSubagent);
+    const { data } = entry;
+    if (!isRecord(data) || data.version !== 1) continue;
+    const id = isString(data.id) ? data.id : undefined;
+    highestId = Math.max(highestId, Number(/^sa-(\d+)$/.exec(id ?? "")?.[1] ?? 0));
+    if (data.reset === true) records.clear();
+    else if (data.removed === true && id !== undefined) records.delete(id);
+    else if (isRestorable(data)) records.set(data.id, data);
   }
   return { records, highestId };
 }
@@ -745,7 +747,7 @@ function registerSubagentTasks(tasks: BackgroundTasks, controller: SubagentContr
       controller.consumeResults(known);
       return waitResult(manager, known);
     },
-    async snapshot(ids) {
+    snapshot(ids) {
       const manager = controller.getManager();
       const known = requireKnownIds(manager, ids);
       const pending = known.filter((id) => {
@@ -754,7 +756,7 @@ function registerSubagentTasks(tasks: BackgroundTasks, controller: SubagentContr
       });
       const settled = known.filter((id) => !pending.includes(id));
       controller.consumeResults(settled);
-      return { text: settled.length > 0 ? waitResult(manager, settled) : "", pending };
+      return Promise.resolve({ text: settled.length > 0 ? waitResult(manager, settled) : "", pending });
     },
     async compact(ids, instructions, signal) {
       const manager = controller.getManager();
@@ -820,7 +822,7 @@ function registerSubagentMessageRenderers(pi: ExtensionAPI) {
         `${icon} ` +
         theme.fg("accent", theme.bold(`subagent ${details.id ?? "?"}`)) +
         theme.fg("muted", ` · ${details.title ?? ""} · ${status}`);
-      const body = (typeof message.content === "string" ? message.content : "").split("\n").slice(1).join("\n").trim();
+      const body = (isString(message.content) ? message.content : "").split("\n").slice(1).join("\n").trim();
       const markdown = new Markdown(body, 0, 0, getMarkdownTheme());
       const background = (text: string) =>
         theme.bg(kind === "question" ? "toolPendingBg" : failed ? "toolErrorBg" : "toolSuccessBg", text);

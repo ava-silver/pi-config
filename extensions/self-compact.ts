@@ -143,17 +143,19 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
       renderCall(args, theme) {
         return toolCall(theme, TOOL_NAME, { details: [args.timing], body: args.instructions });
       },
-      async execute(toolCallId, params, _signal, _onUpdate, ctx) {
+      execute(toolCallId, params, _signal, _onUpdate, ctx) {
         const tokens = ctx.getContextUsage()?.tokens ?? null;
         if (tokens === null || tokens < MIN_CONTEXT_TOKENS) {
           const size = tokens === null ? "unknown" : `${tokens.toLocaleString("en-US")} tokens`;
-          throw new Error(
-            `Not compacted: context is ${size}; compact_context needs at least ${MIN_CONTEXT_TOKENS.toLocaleString("en-US")}. Continue without compacting.`,
+          return Promise.reject(
+            new Error(
+              `Not compacted: context is ${size}; compact_context needs at least ${MIN_CONTEXT_TOKENS.toLocaleString("en-US")}. Continue without compacting.`,
+            ),
           );
         }
         const timing = params.timing ?? "now";
         pending.set(toolCallId, { instructions: params.instructions, timing });
-        return { content: text(ACCEPTED[timing]), details: undefined };
+        return Promise.resolve({ content: text(ACCEPTED[timing]), details: undefined });
       },
     });
 
@@ -202,7 +204,7 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
 const summarizeWithSessionModel =
   (pi: ExtensionAPI): Summarize =>
   async (messages, instructions, ctx) => {
-    const model = ctx.model;
+    const model = ctx.model && ctx.modelRegistry.find(ctx.model.provider, ctx.model.id);
     if (!model) throw new Error("no model selected");
     const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
     if (!auth.ok) throw new Error(auth.error);

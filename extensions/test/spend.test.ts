@@ -3,6 +3,8 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { Type } from "typebox";
+import Value from "typebox/value";
 
 import {
   asRecord,
@@ -14,6 +16,10 @@ import {
   recordKey,
   type SpendRecord,
 } from "../spend.ts";
+
+const IndexFile = Type.Object({ sessions: Type.Record(Type.String(), Type.Unknown()) });
+const readIndex = async (cacheDir: string) =>
+  Value.Parse(IndexFile, JSON.parse(await readFile(join(cacheDir, "spend-v3-index.json"), "utf8")));
 
 const timestamp = Date.UTC(2025, 0, 1);
 const usage = {
@@ -159,7 +165,7 @@ test("spend index seeds existing ledger metadata without reparsing sessions", as
   const store = createSpendStore(fixture);
   await store.importSessions();
   assert.equal(store.records.size, 1);
-  const index = JSON.parse(await readFile(join(fixture.cacheDir, "spend-v3-index.json"), "utf8"));
+  const index = await readIndex(fixture.cacheDir);
   assert.ok(index.sessions[join(fixture.sessionsDir, "existing.jsonl")]);
 });
 
@@ -206,7 +212,7 @@ test("spend index imports changed and new files, skips unchanged files, and prun
   assert.equal(store.records.size, 3);
   await rm(first);
   await store.importSessions();
-  const index = JSON.parse(await readFile(join(fixture.cacheDir, "spend-v3-index.json"), "utf8"));
+  const index = await readIndex(fixture.cacheDir);
   assert.equal(index.sessions[first], undefined);
   assert.ok(index.sessions[second]);
 });
@@ -220,13 +226,13 @@ test("spend retries read races and partial final records", async () => {
     { size: 2, mtimeMs: 2 },
   ];
   const raced = await parseStableSession("race", {
-    getMetadata: async () => metadata.shift() || { size: 2, mtimeMs: 2 },
-    read: async () => session("race"),
+    getMetadata: () => Promise.resolve(metadata.shift() || { size: 2, mtimeMs: 2 }),
+    read: () => Promise.resolve(session("race")),
   });
   assert.equal(raced?.records.length, 1);
   const partial = await parseStableSession("partial", {
-    getMetadata: async () => ({ size: 1, mtimeMs: 1 }),
-    read: async () => (++calls === 1 ? "{" : session("partial")),
+    getMetadata: () => Promise.resolve({ size: 1, mtimeMs: 1 }),
+    read: () => Promise.resolve(++calls === 1 ? "{" : session("partial")),
   });
   assert.equal(partial?.records.length, 1);
   assert.equal(calls, 2);

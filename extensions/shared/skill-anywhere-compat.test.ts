@@ -10,7 +10,7 @@ test("installed Pi TUI supports the mid-line slash compatibility patch", () => {
   };
   assert.doesNotThrow(installMidLineSlashTrigger);
   const installed = prototype.setAutocompleteTriggerCharacters;
-  assert.equal(typeof installed, "function");
+  assert.ok(installed instanceof Function);
   assert.equal(prototype.__skillAnywherePatched, true);
   assert.doesNotThrow(installMidLineSlashTrigger);
   assert.equal(prototype.setAutocompleteTriggerCharacters, installed);

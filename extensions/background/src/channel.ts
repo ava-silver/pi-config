@@ -52,7 +52,7 @@ export function channelPaths(dir: string) {
 }
 
 export function processIsRunning(pid: number | undefined): boolean {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;

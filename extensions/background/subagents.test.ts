@@ -36,8 +36,9 @@ test("migrating a legacy saved session disposes it without appending a reset", a
   const legacyMap = (globals[legacyKey] ??= new Map());
   legacyMap.set(sessionId, {
     runtime: {
-      dispose: async () => {
+      dispose: () => {
         disposedLegacy = true;
+        return Promise.resolve();
       },
     },
   });

@@ -17,7 +17,7 @@ repos:
         files: ^extensions/.*\.(cjs|js|json|jsonc|jsx|mjs|ts|tsx)$
       - id: lint-pi-extensions
         name: lint pi extensions
-        entry: bun --cwd extensions run lint
+        entry: bun --cwd extensions lint
         language: system
         pass_filenames: false
         files: ^extensions/.*\.(cjs|js|jsx|mjs|ts|tsx)$
