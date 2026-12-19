@@ -3,7 +3,8 @@ import test from "node:test";
 
 import type { ExtensionAPI, ToolDefinition, TurnEndEvent, TurnEndEventResult } from "@earendil-works/pi-coding-agent";
 
-import { createSelfCompact, RESUME_MESSAGE, type Summarize } from "../self-compact.ts";
+import { isString } from "../shared/guards.ts";
+import { createSelfCompact, MAX_HANDOFF_CHARS, RESUME_MESSAGE, type Summarize } from "../self-compact.ts";
 
 const usage = { input: 1, output: 1 } as never;
 
@@ -28,8 +29,13 @@ function setup(summarize: Summarize = () => Promise.resolve({ text: "the summary
     getContextUsage: () => ({ tokens, contextWindow: 1_000_000 }),
     ui: { setWorkingMessage: () => {} },
   });
-  const callTool = (id: string, tokens: number | null, instructions?: string, timing?: "now" | "after_reply") =>
-    tools.get("compact_context")!.execute(id, { instructions, timing }, undefined, undefined, ctx(tokens) as never);
+  const callTool = (
+    id: string,
+    tokens: number | null,
+    text?: string,
+    timing?: "now" | "after_reply",
+    mode?: "summarize" | "handoff",
+  ) => tools.get("compact_context")!.execute(id, { mode, text, timing }, undefined, undefined, ctx(tokens) as never);
   const endTurn = (
     toolCallIds: string[],
     outcome: TurnEndEvent["outcome"] = "completed",
@@ -142,4 +148,64 @@ test("an after_reply request compacts when the run settles, not at the end of th
   assert.equal(await endTurn(["c1"]), undefined);
   assert.equal((await settle())?.entries?.[0]?.type, "compaction");
   assert.equal(await settle(), undefined, "a request compacts once");
+});
+
+const userEntry = (id: string, text: string) =>
+  ({
+    sourceEntry: { type: "message", id },
+    messages: [{ role: "user", content: [{ type: "text", text }] }],
+  }) as unknown as ContextEntry;
+
+test("a handoff replaces the context with the model's text, keeps nothing, and quotes the last user message", async () => {
+  let summarized = false;
+  const { callTool, endTurn } = setup(() => {
+    summarized = true;
+    return Promise.resolve({ text: "unused", usage });
+  });
+  await callTool("c1", 150_000, "  Goal: ship it. Next: merge PR 12.  ", undefined, "handoff");
+  const result = await endTurn(["c1"], "completed", [
+    userEntry("u1", "first ask"),
+    entry("a1", "assistant", 400_000),
+    userEntry("u2", "please finish the PR"),
+    entry("a2", "assistant", 400_000),
+  ]);
+
+  assert.equal(summarized, false, "no summarizer runs");
+  assert.deepEqual(result?.entries?.[0], {
+    type: "compaction",
+    summary: "Goal: ship it. Next: merge PR 12.",
+    firstKeptEntryId: null,
+  });
+  const resume = result?.entries?.[1];
+  assert.equal(resume?.type, "custom_message");
+  const content = resume?.type === "custom_message" && isString(resume.content) ? resume.content : "";
+  assert.match(content, /session_search/);
+  assert.match(content, /<user_message>\nplease finish the PR\n<\/user_message>/);
+  assert.doesNotMatch(content, /first ask/);
+});
+
+test("a handoff without a user message in context omits the quote", async () => {
+  const { callTool, endTurn } = setup();
+  await callTool("c1", 150_000, "handoff text", undefined, "handoff");
+  const result = await endTurn(["c1"], "completed", [entry("a1", "assistant", 100)]);
+  const resume = result?.entries?.[1];
+  assert.doesNotMatch(JSON.stringify(resume), /user_message/);
+});
+
+test("a handoff needs text within the limit and is rejected before anything is recorded", async () => {
+  const { callTool, endTurn } = setup();
+  await assert.rejects(callTool("c1", 150_000, "   ", undefined, "handoff"), /needs the continuation prompt/);
+  await assert.rejects(
+    callTool("c2", 150_000, "x".repeat(MAX_HANDOFF_CHARS + 1), undefined, "handoff"),
+    /the limit is 40,000/,
+  );
+  assert.equal(await endTurn(["c1", "c2"]), undefined);
+});
+
+test("an after_reply handoff compacts when the run settles", async () => {
+  const { callTool, endTurn, settle } = setup();
+  await callTool("c1", 150_000, "handoff text", "after_reply", "handoff");
+  assert.equal(await endTurn(["c1"]), undefined);
+  const result = await settle();
+  assert.equal(result?.entries?.[0]?.type === "compaction" && result.entries[0].summary, "handoff text");
 });
