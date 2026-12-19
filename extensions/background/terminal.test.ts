@@ -1,5 +1,5 @@
 /**
- * Terminal backend through a real manager runtime. A fake terminal host records
+ * Terminal backend through a real manager. A fake terminal host records
  * calls and, on `start`, starts a scripted child that speaks the channel protocol.
  */
 
@@ -8,12 +8,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { ManagedRuntime } from "effect";
 import { makeTerminalBackend, type TerminalHost } from "./src/backends/terminal.ts";
 import { appendLine, CHANNEL_ENV, channelPaths, isParentCommand, tailJsonl } from "./src/channel.ts";
 import type { SpawnTask, SubagentEvent } from "./src/domain.ts";
-import { makeSubagentManagerLayer, SubagentManager, type SubagentManagerShape } from "./src/manager.ts";
-import { runTool } from "./src/runtime.ts";
+import { createSubagentManager, type SubagentManager } from "./src/manager.ts";
 
 /** Scripted child: answers each send with "echo: <text>"; "ASK" asks the parent first; "HANG" never settles; "PAUSE" pauses until resumed or interrupted; compactions succeed. */
 function startChild(dir: string, sessionFile: string) {
@@ -106,20 +104,14 @@ function task(prompt: string): SpawnTask {
   };
 }
 
-async function withManager(
-  run: (
-    manager: SubagentManagerShape,
-    fake: FakeHost,
-    runtime: ManagedRuntime.ManagedRuntime<SubagentManager, never>,
-  ) => Promise<void>,
-) {
+async function withManager(run: (manager: SubagentManager, fake: FakeHost) => Promise<void>) {
   const fake = fakeHost();
   const backend = makeTerminalBackend({ host: fake.host, piCommand: ["pi"] });
-  const runtime = ManagedRuntime.make(makeSubagentManagerLayer(backend.spawn, backend.resume));
+  const manager = createSubagentManager(backend.spawn, backend.resume);
   try {
-    await run(await runtime.runPromise(SubagentManager), fake, runtime);
+    await run(manager, fake);
   } finally {
-    await runtime.dispose();
+    await manager.dispose();
     fake.stop();
   }
 }
@@ -127,17 +119,16 @@ async function withManager(
 test("a terminal subagent runs its prompt in a new terminal and is removed with the parent", async () => {
   const fake = fakeHost();
   const backend = makeTerminalBackend({ host: fake.host, piCommand: ["pi"] });
-  const runtime = ManagedRuntime.make(makeSubagentManagerLayer(backend.spawn, backend.resume));
-  const manager = await runtime.runPromise(SubagentManager);
-  const snap = await runTool(runtime, manager.spawn(task("Say hello")));
-  await runTool(runtime, manager.waitFor([snap.id]));
+  const manager = createSubagentManager(backend.spawn, backend.resume);
+  const snap = await manager.spawn(task("Say hello"));
+  await manager.waitFor([snap.id]);
 
   const done = manager.view.get(snap.id);
   assert.equal(done?.status, "done");
   assert.equal(done?.finalText, "echo: Say hello");
   assert.equal(done?.meta.sessionFilePath, "/tmp/child-session.jsonl");
 
-  await runtime.dispose();
+  await manager.dispose();
   fake.stop();
   assert.deepEqual(
     fake.calls.filter(([command]) => command === "stop"),
@@ -146,26 +137,26 @@ test("a terminal subagent runs its prompt in a new terminal and is removed with 
 });
 
 test("ask_parent questions reach the parent and answers reach the child", async () => {
-  await withManager(async (manager, _fake, runtime) => {
-    const snap = await runTool(runtime, manager.spawn(task("ASK")));
-    await runTool(runtime, manager.waitFor([snap.id]));
+  await withManager(async (manager) => {
+    const snap = await manager.spawn(task("ASK"));
+    await manager.waitFor([snap.id]);
     assert.equal(manager.view.get(snap.id)?.pendingQuestions[0]?.text, "Which file?");
 
-    const result = await runTool(runtime, manager.message(snap.id, "src/widget.ts"));
+    const result = await manager.message(snap.id, "src/widget.ts");
     assert.equal(result.kind, "answered");
-    await runTool(runtime, manager.waitFor([snap.id]));
+    await manager.waitFor([snap.id]);
     assert.equal(manager.view.get(snap.id)?.finalText, "answered: src/widget.ts");
   });
 });
 
 test("messaging a terminal subagent whose pi exited starts it again on its session file", async () => {
-  await withManager(async (manager, fake, runtime) => {
-    const snap = await runTool(runtime, manager.spawn(task("first")));
-    await runTool(runtime, manager.waitFor([snap.id]));
+  await withManager(async (manager, fake) => {
+    const snap = await manager.spawn(task("first"));
+    await manager.waitFor([snap.id]);
     fake.exitAll();
 
-    await runTool(runtime, manager.message(snap.id, "second"));
-    await runTool(runtime, manager.waitFor([snap.id]));
+    await manager.message(snap.id, "second");
+    await manager.waitFor([snap.id]);
     assert.equal(manager.view.get(snap.id)?.finalText, "echo: second");
     const runs = fake.calls.filter(([command]) => command === "start");
     assert.equal(runs.length, 2);
@@ -174,12 +165,12 @@ test("messaging a terminal subagent whose pi exited starts it again on its sessi
 });
 
 test("a subagent whose terminal closes mid-run continues in a new terminal on its session file", async () => {
-  await withManager(async (manager, fake, runtime) => {
-    const snap = await runTool(runtime, manager.spawn(task("HANG")));
+  await withManager(async (manager, fake) => {
+    const snap = await manager.spawn(task("HANG"));
     await new Promise((resolve) => setTimeout(resolve, 100));
     fake.exitAll();
 
-    await runTool(runtime, manager.waitFor([snap.id]));
+    await manager.waitFor([snap.id]);
     assert.match(manager.view.get(snap.id)?.finalText ?? "", /^echo: .*Continue where you left off/);
     const runs = fake.calls.filter(([command]) => command === "start");
     assert.equal(runs.length, 2);
@@ -194,28 +185,27 @@ test("opening a subagent whose pi exited starts it again before showing its term
     host: { ...fake.host, open: async (address) => void opened.push(address) },
     piCommand: ["pi"],
   });
-  const runtime = ManagedRuntime.make(makeSubagentManagerLayer(backend.spawn, backend.resume));
+  const manager = createSubagentManager(backend.spawn, backend.resume);
   try {
-    const manager = await runtime.runPromise(SubagentManager);
-    const snap = await runTool(runtime, manager.spawn(task("first")));
-    await runTool(runtime, manager.waitFor([snap.id]));
+    const snap = await manager.spawn(task("first"));
+    await manager.waitFor([snap.id]);
     fake.exitAll();
 
-    assert.equal(await runTool(runtime, manager.open(snap.id)), true);
+    assert.equal(await manager.open(snap.id), true);
     assert.deepEqual(opened, ["t2"]);
     assert.equal(manager.view.get(snap.id)?.status, "done");
   } finally {
-    await runtime.dispose();
+    await manager.dispose();
     fake.stop();
   }
 });
 
 test("compacting a live terminal subagent uses its terminal and does not start a run", async () => {
-  await withManager(async (manager, fake, runtime) => {
-    const snap = await runTool(runtime, manager.spawn(task("first")));
-    await runTool(runtime, manager.waitFor([snap.id]));
+  await withManager(async (manager, fake) => {
+    const snap = await manager.spawn(task("first"));
+    await manager.waitFor([snap.id]);
 
-    const [result] = await runTool(runtime, manager.compact([snap.id], "Keep the widget plan"));
+    const [result] = await manager.compact([snap.id], "Keep the widget plan");
     assert.equal(result?.tokensBefore, 80_000);
     assert.equal(manager.view.get(snap.id)?.status, "done");
     assert.equal(fake.calls.filter(([command]) => command === "start").length, 1);
@@ -223,12 +213,12 @@ test("compacting a live terminal subagent uses its terminal and does not start a
 });
 
 test("compacting a terminal subagent whose pi exited starts it on its session file", async () => {
-  await withManager(async (manager, fake, runtime) => {
-    const snap = await runTool(runtime, manager.spawn(task("first")));
-    await runTool(runtime, manager.waitFor([snap.id]));
+  await withManager(async (manager, fake) => {
+    const snap = await manager.spawn(task("first"));
+    await manager.waitFor([snap.id]);
     fake.exitAll();
 
-    const [result] = await runTool(runtime, manager.compact([snap.id]));
+    const [result] = await manager.compact([snap.id]);
     assert.equal(result?.estimatedTokensAfter, 8_000);
     assert.equal(manager.view.get(snap.id)?.status, "done");
     const runs = fake.calls.filter(([command]) => command === "start");
@@ -268,30 +258,25 @@ test("restored terminal subagents replay their session file without starting a t
       .join("\n") + "\n",
   );
   try {
-    await withManager(async (manager, fake, runtime) => {
-      await runTool(
-        runtime,
-        manager.restore(
-          [
-            {
-              version: 1,
-              id: "sa-3",
-              title: "Fix the widget",
-              prompt: "Say hello",
-              cwd: process.cwd(),
-              status: "done",
-              createdAt: 1,
-              finalText: "hello",
-              contextTokens: 12_000,
-              meta: { sessionFilePath: sessionFile, contextWindow: 1_000_000 },
-            },
-          ],
-          { parentCwd: process.cwd(), projectTrusted: true },
-        ),
+    await withManager(async (manager, fake) => {
+      await manager.restore(
+        [
+          {
+            version: 1,
+            id: "sa-3",
+            title: "Fix the widget",
+            prompt: "Say hello",
+            cwd: process.cwd(),
+            status: "done",
+            createdAt: 1,
+            finalText: "hello",
+            contextTokens: 12_000,
+            meta: { sessionFilePath: sessionFile, contextWindow: 1_000_000 },
+          },
+        ],
+        { parentCwd: process.cwd(), projectTrusted: true },
       );
-      // The restored transcript is folded in asynchronously.
-      for (let i = 0; i < 50 && !manager.view.get("sa-3")?.transcript.length; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      // The replayed transcript is emitted while the session starts, before restore registers it.
       const restored = manager.view.get("sa-3");
       assert.deepEqual(
         restored?.transcript.map((item) => item.kind),
@@ -307,18 +292,18 @@ test("restored terminal subagents replay their session file without starting a t
 });
 
 test("a user-paused terminal subagent does not settle as failed and finishes once resumed", async () => {
-  await withManager(async (manager, fake, runtime) => {
+  await withManager(async (manager, fake) => {
     const settled: string[] = [];
     manager.view.setOnSettled((snap) => settled.push(`${snap.id}:${snap.status}`));
 
-    const snap = await runTool(runtime, manager.spawn(task("PAUSE")));
+    const snap = await manager.spawn(task("PAUSE"));
     for (let i = 0; i < 50 && manager.view.get(snap.id)?.status !== "paused"; i++)
       await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(manager.view.get(snap.id)?.status, "paused");
     assert.equal(manager.view.get(snap.id)?.userInterrupts, 1);
     assert.deepEqual(settled, []);
 
-    const waiting = runTool(runtime, manager.waitFor([snap.id]));
+    const waiting = manager.waitFor([snap.id]);
     fake.resumeLatest("finished after user resume");
     await waiting;
 
@@ -331,14 +316,92 @@ test("a user-paused terminal subagent does not settle as failed and finishes onc
 });
 
 test("cancelling a user-paused terminal subagent settles it as interrupted", async () => {
-  await withManager(async (manager, _fake, runtime) => {
-    const snap = await runTool(runtime, manager.spawn(task("PAUSE")));
+  await withManager(async (manager) => {
+    const snap = await manager.spawn(task("PAUSE"));
     for (let i = 0; i < 50 && manager.view.get(snap.id)?.status !== "paused"; i++)
       await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(manager.view.get(snap.id)?.status, "paused");
 
-    const report = await runTool(runtime, manager.cancel([snap.id]));
+    const report = await manager.cancel([snap.id]);
     assert.deepEqual(report, [{ id: snap.id, title: "Fix the widget", status: "error", cancelled: true }]);
     assert.equal(manager.view.get(snap.id)?.errorText, "Run was aborted");
   });
+});
+
+test("closing a terminal session during a pending send check does not launch a new terminal", async () => {
+  const fake = fakeHost();
+  let releaseLive: ((live: boolean) => void) | undefined;
+  let holdLive = false;
+  const backend = makeTerminalBackend({
+    host: {
+      ...fake.host,
+      isLive: (address) =>
+        holdLive
+          ? new Promise<boolean>((resolve) => {
+              releaseLive = resolve;
+            })
+          : fake.host.isLive(address),
+    },
+    piCommand: ["pi"],
+  });
+  let settled = false;
+  const session = await backend.spawn(task("first"), (event) => {
+    if (event._tag === "RunSettled") settled = true;
+  });
+  for (let i = 0; i < 50 && !settled; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(settled, true);
+  holdLive = true;
+  const sending = session.send("second");
+  await session.close();
+  releaseLive?.(false);
+  await assert.rejects(sending, /closed/);
+  fake.stop();
+  assert.equal(fake.calls.filter(([command]) => command === "start").length, 1);
+  assert.deepEqual(
+    fake.calls.filter(([command]) => command === "stop"),
+    [["stop", "t1"]],
+  );
+});
+
+test("concurrent open and compact after exit launch only one replacement terminal", async () => {
+  const fake = fakeHost();
+  let startCount = 0;
+  let releaseSecond: (() => void) | undefined;
+  const backend = makeTerminalBackend({
+    host: {
+      ...fake.host,
+      start: async (spec) => {
+        startCount++;
+        if (startCount === 2) {
+          await new Promise<void>((resolve) => {
+            releaseSecond = resolve;
+          });
+        }
+        return fake.host.start(spec);
+      },
+      open: async () => {},
+    },
+    piCommand: ["pi"],
+  });
+  let settled = false;
+  const session = await backend.spawn(task("first"), (event) => {
+    if (event._tag === "RunSettled") settled = true;
+  });
+  for (let i = 0; i < 50 && !settled; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  fake.exitAll();
+
+  const opening = session.open?.();
+  const compacting = session.compact();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  releaseSecond?.();
+  await opening;
+  const compacted = await compacting;
+  assert.equal(compacted.tokensBefore, 80_000);
+  await session.close();
+  fake.stop();
+  assert.equal(fake.calls.filter(([command]) => command === "start").length, 2);
+  assert.deepEqual(
+    fake.calls.filter(([command]) => command === "stop"),
+    [["stop", "t2"]],
+  );
 });

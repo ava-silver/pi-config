@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describeSubagentProgress, hasLiveSubagentOwner, restorableSubagents } from "./subagents.ts";
+import { createEventBus, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { describeSubagentProgress, hasLiveSubagentOwner, restorableSubagents, setupSubagents } from "./subagents.ts";
+import { BackgroundHub } from "./src/hub.ts";
+import { BackgroundTasks } from "./src/tasks.ts";
 import { wrapParentMessage } from "./src/channel.ts";
 import type { PersistedSubagent, SubagentSnapshot } from "./src/domain.ts";
 
@@ -21,7 +24,74 @@ function record(status: PersistedSubagent["status"], ownerPid: number): Persiste
 
 test("a running subagent owned by a live process starts a fresh session", () => {
   assert.equal(hasLiveSubagentOwner([record("running", process.pid)]), true);
+  assert.equal(hasLiveSubagentOwner([record("running", process.pid)], process.pid), false);
   assert.equal(hasLiveSubagentOwner([record("done", process.pid)]), false);
+});
+
+test("migrating a legacy saved session disposes it without appending a reset", async () => {
+  const legacyKey = Symbol.for("pi.background-subagents.saved-sessions");
+  const globals = globalThis as typeof globalThis & { [key: symbol]: Map<string, unknown> | undefined };
+  const sessionId = `legacy-migration-${Date.now()}`;
+  let disposedLegacy = false;
+  const legacyMap = (globals[legacyKey] ??= new Map());
+  legacyMap.set(sessionId, {
+    runtime: {
+      dispose: async () => {
+        disposedLegacy = true;
+      },
+    },
+  });
+
+  const appended: Array<{ customType: string; data: unknown }> = [];
+  const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>();
+  const pi = {
+    on: (name: string, handler: (...args: unknown[]) => unknown) => {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    events: createEventBus(),
+    registerTool: () => {},
+    registerMessageRenderer: () => {},
+    appendEntry: (customType: string, data: unknown) => appended.push({ customType, data }),
+    getThinkingLevel: () => "medium",
+  } as unknown as ExtensionAPI;
+
+  setupSubagents(pi, new BackgroundHub(), new BackgroundTasks());
+  const ctx = {
+    cwd: process.cwd(),
+    hasUI: false,
+    isProjectTrusted: () => true,
+    scopedModels: [],
+    sessionManager: {
+      getSessionId: () => sessionId,
+      getBranch: () => [
+        {
+          type: "custom",
+          customType: "background-subagent-state",
+          data: {
+            ...record("running", process.pid),
+            meta: { sessionFilePath: "/nonexistent-dir/subagent.jsonl" },
+          },
+        },
+      ],
+    },
+  } as unknown as ExtensionContext;
+
+  try {
+    for (const handler of handlers.get("session_start") ?? []) handler({}, ctx);
+    for (let i = 0; i < 50 && !disposedLegacy; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(disposedLegacy, true);
+    assert.equal(legacyMap.has(sessionId), false);
+    assert.equal(
+      appended.some((entry) => (entry.data as { reset?: boolean } | undefined)?.reset === true),
+      false,
+    );
+  } finally {
+    legacyMap.delete(sessionId);
+    for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: "exit" }, ctx);
+  }
 });
 
 test("removed subagents are not restored, but their ids stay reserved", () => {

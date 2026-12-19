@@ -7,18 +7,16 @@
  *   with trust gating, and the child tool denylist;
  * - `session.subscribe()` events translated to normalized SubagentEvents;
  * - send() steers a streaming run or starts a fresh prompt() when idle;
- * - interrupt clears the queue and aborts; closing the session scope emits
- *   the child session_shutdown hook and disposes the session.
+ * - interrupt clears the queue and aborts; close() emits the child
+ *   session_shutdown hook and disposes the session.
  */
 
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
-import type { Cause, Scope } from "effect";
-import { Effect, Queue, Stream } from "effect";
 import { createParentQuestions } from "../ask-parent.ts";
-import type { SpawnTask, SubagentEvent, SubagentMeta, SubagentSession } from "../domain.ts";
-import { SendError, SpawnError } from "../domain.ts";
+import type { EventSink, SpawnTask, SubagentMeta, SubagentSession } from "../domain.ts";
+import { once } from "../domain.ts";
 import { boundedError, type Emit, finalOutput, messageRole, replayTranscript, translateActivity } from "./pi-events.ts";
 import {
   bindChildSessionExtensions,
@@ -55,35 +53,34 @@ interface ChildSessionSetup {
   sessionFilePath?: string;
 }
 
-function createChildSession(setup: ChildSessionSetup) {
-  return Effect.tryPromise({
-    try: async () => {
-      const { loader, settingsManager } = await createChildResources({
-        cwd: setup.task.cwd,
-        projectTrusted: setup.task.parent.projectTrusted,
-      });
-      const { session } = await createAgentSession({
-        cwd: setup.task.cwd,
-        sessionManager: setup.sessionFilePath
-          ? SessionManager.open(setup.sessionFilePath, undefined, setup.task.cwd)
-          : SessionManager.create(setup.task.cwd),
-        settingsManager,
-        resourceLoader: loader,
-        ...(setup.model === undefined ? {} : { model: setup.model }),
-        ...(setup.thinkingLevel === undefined ? {} : { thinkingLevel: setup.thinkingLevel }),
-        customTools: [setup.askParentTool],
-        ...childToolPolicy(),
-      });
-      try {
-        await bindChildSessionExtensions(session);
-      } catch (error) {
-        await shutdownAndDisposeChildSession(session);
-        throw error;
-      }
-      return session;
-    },
-    catch: (error) => new SpawnError({ message: boundedError(error) }),
-  });
+async function createChildSession(setup: ChildSessionSetup) {
+  try {
+    const { loader, settingsManager } = await createChildResources({
+      cwd: setup.task.cwd,
+      projectTrusted: setup.task.parent.projectTrusted,
+    });
+    const { session } = await createAgentSession({
+      cwd: setup.task.cwd,
+      sessionManager: setup.sessionFilePath
+        ? SessionManager.open(setup.sessionFilePath, undefined, setup.task.cwd)
+        : SessionManager.create(setup.task.cwd),
+      settingsManager,
+      resourceLoader: loader,
+      ...(setup.model === undefined ? {} : { model: setup.model }),
+      ...(setup.thinkingLevel === undefined ? {} : { thinkingLevel: setup.thinkingLevel }),
+      customTools: [setup.askParentTool],
+      ...childToolPolicy(),
+    });
+    try {
+      await bindChildSessionExtensions(session);
+    } catch (error) {
+      await shutdownAndDisposeChildSession(session);
+      throw error;
+    }
+    return session;
+  } catch (error) {
+    throw new Error(boundedError(error), { cause: error });
+  }
 }
 
 interface SessionControl {
@@ -215,134 +212,111 @@ function createSessionControl(setup: SessionControlSetup): SessionControl {
   return { currentMeta, emitUsage, handleEvent, startRun };
 }
 
-interface FinalizerSetup {
+interface CloseSetup {
   session: AgentSession;
   state: PiSessionState;
   questions: ParentQuestions;
   unsubscribe: () => void;
-  events: Queue.Queue<SubagentEvent, Cause.Done>;
 }
 
-function closePiSession(setup: FinalizerSetup) {
-  return Effect.promise(async () => {
-    setup.state.closed = true;
-    setup.questions.close();
-    setup.unsubscribe();
-    try {
-      setup.session.clearQueue();
-    } catch {}
-    await waitForChildSessionOperation(setup.session.abort(), 5_000);
-    await shutdownAndDisposeChildSession(setup.session);
-    Queue.endUnsafe(setup.events);
-  });
+async function closePiSession(setup: CloseSetup) {
+  setup.state.closed = true;
+  setup.questions.close();
+  setup.unsubscribe();
+  try {
+    setup.session.clearQueue();
+  } catch {}
+  await waitForChildSessionOperation(setup.session.abort(), 5_000);
+  await shutdownAndDisposeChildSession(setup.session);
 }
 
-function interruptPiSession(session: AgentSession, state: PiSessionState, emit: Emit) {
-  return Effect.promise(async () => {
-    if (state.closed) return;
-    try {
-      session.clearQueue();
-    } catch {}
-    await session.abort().catch(() => undefined);
-    while (!state.closed && session.isStreaming) await new Promise((resolve) => setTimeout(resolve, 50));
-    if (!state.closed && !state.settled) {
-      state.settled = true;
-      emit({ _tag: "RunSettled", outcome: { _tag: "Interrupted" } });
-    }
-  });
+async function interruptPiSession(session: AgentSession, state: PiSessionState, emit: Emit) {
+  if (state.closed) return;
+  try {
+    session.clearQueue();
+  } catch {}
+  await session.abort().catch(() => undefined);
+  while (!state.closed && session.isStreaming) await new Promise((resolve) => setTimeout(resolve, 50));
+  if (!state.closed && !state.settled) {
+    state.settled = true;
+    emit({ _tag: "RunSettled", outcome: { _tag: "Interrupted" } });
+  }
 }
 
-const makePiSession = (
-  task: SpawnTask,
-  sessionFilePath?: string,
-): Effect.Effect<SubagentSession, SpawnError, Scope.Scope> =>
-  Effect.gen(function* () {
-    const registry = task.parent.modelRegistry;
-    if (!registry)
-      return yield* new SpawnError({
-        message: "pi backend requires the parent session's model registry.",
-      });
-    // A resumed session keeps the model and thinking level its file records.
-    const model = yield* Effect.try({
-      try: () => (sessionFilePath ? undefined : resolveChildModel(registry, task.model, task.parent.inheritedModel)),
-      catch: (error) => new SpawnError({ message: boundedError(error) }),
-    });
-    const thinkingLevel = sessionFilePath
-      ? undefined
-      : ((task.reasoningEffort ?? task.parent.inheritedThinkingLevel) as ThinkingLevel | undefined);
-    const state: PiSessionState = {
-      closed: false,
-      runError: undefined,
-      settled: false,
-    };
-    const events = yield* Queue.make<SubagentEvent, Cause.Done>();
-    const emit: Emit = (event) => {
-      if (!state.closed) Queue.offerUnsafe(events, event);
-    };
-    const questions = createParentQuestions(emit);
-    const session = yield* createChildSession({
-      task,
-      model,
-      thinkingLevel,
-      askParentTool: questions.tool,
-      ...(sessionFilePath === undefined ? {} : { sessionFilePath }),
-    });
-    const toolTimeout = createToolCallTimeoutGuard();
-    toolTimeout.apply(session);
-    const control = createSessionControl({
-      session,
-      registry,
-      state,
-      emit,
-      toolTimeout,
-    });
-    const unsubscribe = session.subscribe((event) => control.handleEvent(event));
-    yield* Effect.addFinalizer(() => closePiSession({ session, state, questions, unsubscribe, events }));
-    yield* Effect.try(() => session.sessionManager.appendSessionInfo(`subagent: ${task.title}`)).pipe(Effect.ignore);
-    emit({ _tag: "MetaChanged", meta: control.currentMeta() });
-    if (sessionFilePath) {
-      replayTranscript(session.messages, emit);
-      control.emitUsage();
-    } else control.startRun(task.prompt);
+async function compactPiSession(session: AgentSession, control: SessionControl, instructions: string | undefined) {
+  try {
+    const result = await session.compact(instructions);
+    control.emitUsage();
     return {
-      meta: Effect.sync(() => control.currentMeta()),
-      events: Stream.fromQueue(events),
-      send: (text) =>
-        Effect.suspend((): Effect.Effect<void, SendError> => {
-          if (state.closed) return new SendError({ message: "Subagent session is closed." });
-          if (session.isStreaming)
-            return Effect.tryPromise({
-              try: () => session.steer(text),
-              catch: (error) => new SendError({ message: boundedError(error) }),
-            }).pipe(Effect.asVoid);
-          control.startRun(text);
-          return Effect.void;
-        }),
-      answer: (questionId, text) =>
-        Effect.suspend((): Effect.Effect<void, SendError> =>
-          questions.answer(questionId, text)
-            ? Effect.void
-            : new SendError({ message: `Question "${questionId}" is no longer pending.` }),
-        ),
-      compact: (instructions) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (state.closed) throw new Error("Subagent session is closed.");
-            const result = await session.compact(instructions);
-            control.emitUsage();
-            return {
-              tokensBefore: result.tokensBefore,
-              ...(result.estimatedTokensAfter === undefined
-                ? {}
-                : { estimatedTokensAfter: result.estimatedTokensAfter }),
-            };
-          },
-          catch: (error) => new SendError({ message: boundedError(error) }),
-        }),
-      interrupt: interruptPiSession(session, state, emit),
-    } satisfies SubagentSession;
+      tokensBefore: result.tokensBefore,
+      ...(result.estimatedTokensAfter === undefined ? {} : { estimatedTokensAfter: result.estimatedTokensAfter }),
+    };
+  } catch (error) {
+    throw new Error(boundedError(error), { cause: error });
+  }
+}
+
+async function makePiSession(task: SpawnTask, onEvent: EventSink, sessionFilePath?: string): Promise<SubagentSession> {
+  const registry = task.parent.modelRegistry;
+  if (!registry) throw new Error("pi backend requires the parent session's model registry.");
+  // A resumed session keeps the model and thinking level its file records.
+  let model: Model<any> | undefined;
+  try {
+    model = sessionFilePath ? undefined : resolveChildModel(registry, task.model, task.parent.inheritedModel);
+  } catch (error) {
+    throw new Error(boundedError(error), { cause: error });
+  }
+  const thinkingLevel = sessionFilePath
+    ? undefined
+    : ((task.reasoningEffort ?? task.parent.inheritedThinkingLevel) as ThinkingLevel | undefined);
+  const state: PiSessionState = { closed: false, runError: undefined, settled: false };
+  const emit: Emit = (event) => {
+    if (!state.closed) onEvent(event);
+  };
+  const questions = createParentQuestions(emit);
+  const session = await createChildSession({
+    task,
+    model,
+    thinkingLevel,
+    askParentTool: questions.tool,
+    ...(sessionFilePath === undefined ? {} : { sessionFilePath }),
   });
+  const toolTimeout = createToolCallTimeoutGuard();
+  toolTimeout.apply(session);
+  const control = createSessionControl({ session, registry, state, emit, toolTimeout });
+  const unsubscribe = session.subscribe((event) => control.handleEvent(event));
+  try {
+    session.sessionManager.appendSessionInfo(`subagent: ${task.title}`);
+  } catch {}
+  emit({ _tag: "MetaChanged", meta: control.currentMeta() });
+  if (sessionFilePath) {
+    replayTranscript(session.messages, emit);
+    control.emitUsage();
+  } else control.startRun(task.prompt);
+  return {
+    meta: () => control.currentMeta(),
+    async send(text) {
+      if (state.closed) throw new Error("Subagent session is closed.");
+      if (!session.isStreaming) return control.startRun(text);
+      try {
+        await session.steer(text);
+      } catch (error) {
+        throw new Error(boundedError(error), { cause: error });
+      }
+    },
+    async answer(questionId, text) {
+      if (!questions.answer(questionId, text)) throw new Error(`Question "${questionId}" is no longer pending.`);
+    },
+    async compact(instructions) {
+      if (state.closed) throw new Error("Subagent session is closed.");
+      return compactPiSession(session, control, instructions);
+    },
+    interrupt: () => interruptPiSession(session, state, emit),
+    close: once(() => closePiSession({ session, state, questions, unsubscribe })),
+  };
+}
 
-export const spawnPiSession = (task: SpawnTask) => makePiSession(task);
+export const spawnPiSession = (task: SpawnTask, onEvent: EventSink) => makePiSession(task, onEvent);
 
-export const resumePiSession = (task: SpawnTask, sessionFilePath: string) => makePiSession(task, sessionFilePath);
+export const resumePiSession = (task: SpawnTask, sessionFilePath: string, onEvent: EventSink) =>
+  makePiSession(task, onEvent, sessionFilePath);

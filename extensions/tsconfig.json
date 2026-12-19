@@ -17,8 +17,7 @@
     "noFallthroughCasesInSwitch": true,
     "noImplicitOverride": true,
     "noUncheckedSideEffectImports": true,
-    "verbatimModuleSyntax": true,
-    "plugins": [{ "name": "@effect/language-service" }]
+    "verbatimModuleSyntax": true
   },
   "include": ["**/*.ts"],
   "exclude": ["node_modules", "trajectory", "tools"]

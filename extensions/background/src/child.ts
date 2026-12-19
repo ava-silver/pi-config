@@ -80,6 +80,7 @@ export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
 
   let ctx: ExtensionContext | undefined;
   let stopInbox: (() => void) | undefined;
+  let inboxStartTimer: ReturnType<typeof setTimeout> | undefined;
   let parentWatch: ReturnType<typeof setInterval> | undefined;
   /** Lifecycle of the current parent-delegated run. */
   let runState: RunState = "idle";
@@ -160,7 +161,10 @@ export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
     emit({ _tag: "MetaChanged", meta: currentMeta(context) });
     emitUsage(context);
     // Start after startup finishes so the first prompt runs in a ready session.
-    setTimeout(() => {
+    clearTimeout(inboxStartTimer);
+    inboxStartTimer = setTimeout(() => {
+      inboxStartTimer = undefined;
+      if (!ctx) return;
       stopInbox ??= tailJsonl(paths.inbox, (value) => {
         if (isParentCommand(value)) handle(value);
       });
@@ -239,6 +243,8 @@ export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
     }
   });
   pi.on("session_shutdown", (event) => {
+    clearTimeout(inboxStartTimer);
+    inboxStartTimer = undefined;
     stopInbox?.();
     stopInbox = undefined;
     clearInterval(parentWatch);

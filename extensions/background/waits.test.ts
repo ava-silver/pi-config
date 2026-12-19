@@ -14,7 +14,6 @@ const sequence = (results: CheckResult[]) => {
   let calls = 0;
   return async () => results[Math.min(calls++, results.length - 1)] as CheckResult;
 };
-const never = new AbortController().signal;
 
 test("polls until the command exits 0", async () => {
   const result = await waitFor({
@@ -24,7 +23,6 @@ test("polls until the command exits 0", async () => {
     ]),
     intervalMs: 1,
     timeoutMs: 5_000,
-    interrupt: never,
   });
   assert.equal(result.outcome, "met");
   assert.equal(result.checks, 2);
@@ -40,7 +38,6 @@ test("until matches output regardless of exit code", async () => {
     until: /pass|fail/,
     intervalMs: 1,
     timeoutMs: 5_000,
-    interrupt: never,
   });
   assert.equal(result.outcome, "met");
   assert.equal(result.last?.output, "build fail");
@@ -51,7 +48,6 @@ test("times out with the last output when the condition never holds", async () =
     check: sequence([{ code: 1, output: "still pending" }]),
     intervalMs: 5,
     timeoutMs: 30,
-    interrupt: never,
   });
   assert.equal(result.outcome, "timeout");
   assert.match(summarize(result), /Timed out[\s\S]*still pending/);
@@ -62,24 +58,32 @@ test("stops immediately when the command cannot run", async () => {
     check: sequence([{ code: 127, output: "gh-typo: command not found" }]),
     intervalMs: 1,
     timeoutMs: 5_000,
-    interrupt: never,
   });
   assert.equal(result.outcome, "unrunnable");
   assert.equal(result.checks, 1);
 });
 
-test("an interrupt ends a plain delay early", async () => {
-  const interrupt = new AbortController();
-  setTimeout(() => interrupt.abort(), 10);
-  const result = await waitFor({ intervalMs: 1, timeoutMs: 60_000, interrupt: interrupt.signal });
-  assert.equal(result.outcome, "interrupted");
-  assert.ok(result.elapsedMs < 5_000);
-});
-
 test("cancellation rejects", async () => {
   const cancel = new AbortController();
   setTimeout(() => cancel.abort(), 10);
-  await assert.rejects(waitFor({ intervalMs: 1, timeoutMs: 60_000, signal: cancel.signal, interrupt: never }));
+  await assert.rejects(waitFor({ intervalMs: 1, timeoutMs: 60_000, signal: cancel.signal }));
+});
+
+test("pre-aborted wait does not run checks", async () => {
+  let called = false;
+  const cancel = new AbortController();
+  cancel.abort();
+  await assert.rejects(
+    waitFor({
+      check: async () => {
+        called = true;
+        return { code: 0, output: "" };
+      },
+      intervalMs: 1,
+      signal: cancel.signal,
+    }),
+  );
+  assert.equal(called, false);
 });
 
 test("sleepSeconds counts literal sleeps in polling commands", () => {
@@ -115,7 +119,6 @@ test("the check at the deadline gets a full run", async () => {
     },
     intervalMs: 20,
     timeoutMs: 30,
-    interrupt: never,
   });
   assert.equal(result.outcome, "met");
 });
@@ -157,7 +160,6 @@ const setup = (options = { backgroundAvailable: true }, startReason?: string) =>
     messages,
     call,
     run,
-    steer: () => handlers.get("input")?.({ text: "hi", streamingBehavior: "steer" }),
   };
 };
 
@@ -172,13 +174,14 @@ test("cancelling a wait kills the whole check process tree", async () => {
   assert.equal(isRunning("sleep 7391"), false);
 });
 
-test("a steering message ends a wait and kills the running check", async () => {
-  const { run, steer } = setup();
-  setTimeout(steer, 300);
-  const result = await run("sleep 7392; echo done");
-  assert.match(JSON.stringify(result.content), /a new user message arrived/);
-  await delay(200);
-  assert.equal(isRunning("sleep 7392"), false);
+test("a pre-aborted non-blocking wait does not start a background job", async () => {
+  const { call, hub } = setup();
+  const cancel = new AbortController();
+  cancel.abort();
+  await assert.rejects(
+    call("wait", { command: "echo should-not-run", blocking: false }, { hasUI: true }, cancel.signal),
+  );
+  assert.equal(hub.hasAnyItems(), false);
 });
 
 test("check output keeps only a bounded tail", () => {
@@ -241,11 +244,11 @@ test("until and interval_seconds need a command", async () => {
   }
 });
 
-test("without a timeout a delay lasts until a user message arrives", async () => {
-  const { call, steer } = setup();
-  setTimeout(steer, 200);
-  const result = await call("wait", {}, { hasUI: true });
-  assert.match(text(result), /Stopped waiting[\s\S]*a new user message arrived/);
+test("without a timeout a delay lasts until cancelled", async () => {
+  const { call } = setup();
+  const cancel = new AbortController();
+  setTimeout(() => cancel.abort(), 100);
+  await assert.rejects(call("wait", {}, { hasUI: true }, cancel.signal));
 });
 
 test("without a timeout a command keeps polling until it succeeds", async () => {
@@ -255,7 +258,6 @@ test("without a timeout a command keeps polling until it succeeds", async () => 
       { code: 0, output: "ready" },
     ]),
     intervalMs: 1,
-    interrupt: never,
   });
   assert.equal(result.outcome, "met");
   assert.equal(result.checks, 21);

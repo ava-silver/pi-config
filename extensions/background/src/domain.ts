@@ -6,9 +6,6 @@
  */
 
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { Data } from "effect";
-import type { Effect } from "effect/Effect";
-import type { Stream } from "effect/Stream";
 
 /** Shared reasoning-effort scale (pi's thinking levels). Omitted = inherit the parent level. */
 export const REASONING_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -185,18 +182,26 @@ export interface CompactionOutcome {
   readonly estimatedTokensAfter?: number;
 }
 
-/** What the manager consumes from a running subagent session. */
+/** Receives a session's events, starting with those it emits while it starts. */
+export type EventSink = (event: SubagentEvent) => void;
+
+/** What the manager consumes from a running subagent session. Failed operations reject with an `Error`. */
 export interface SubagentSession {
-  readonly meta: Effect<SubagentMeta>;
-  readonly events: Stream<SubagentEvent>;
-  send(text: string): Effect<void, SendError>;
-  answer(questionId: string, text: string): Effect<void, SendError>;
+  meta(): SubagentMeta;
+  send(text: string): Promise<void>;
+  answer(questionId: string, text: string): Promise<void>;
   /** Summarize an idle session's conversation; the manager never calls it during a run. */
-  compact(instructions?: string): Effect<CompactionOutcome, SendError>;
-  readonly interrupt: Effect<void>;
+  compact(instructions?: string): Promise<CompactionOutcome>;
+  /** Stop the current run. Never rejects. */
+  interrupt(): Promise<void>;
   /** Show the subagent's own terminal to the user, starting it again if its pi exited. Absent for headless sessions. */
-  readonly open?: Effect<void, SendError>;
+  open?(): Promise<void>;
+  /** End the session and release its process or terminal. Idempotent; later calls return the first call's promise. */
+  close(): Promise<void>;
 }
+
+export type SpawnFn = (task: SpawnTask, onEvent: EventSink) => Promise<SubagentSession>;
+export type ResumeFn = (task: SpawnTask, sessionFilePath: string, onEvent: EventSink) => Promise<SubagentSession>;
 
 // --- Snapshot ---------------------------------------------------------------
 
@@ -242,16 +247,8 @@ export function formatElapsed(snap: SubagentSnapshot) {
   return minutes > 0 ? `${minutes}m${seconds.toString().padStart(2, "0")}s` : `${seconds}s`;
 }
 
-// --- Errors -------------------------------------------------------------------
-
-export class SpawnError extends Data.TaggedError("SpawnError")<{
-  readonly message: string;
-}> {}
-
-export class ConcurrencyLimitError extends Data.TaggedError("ConcurrencyLimitError")<{
-  readonly message: string;
-}> {}
-
-export class SendError extends Data.TaggedError("SendError")<{
-  readonly message: string;
-}> {}
+/** Memoize an async teardown so every caller shares the first call's promise. */
+export function once(run: () => Promise<void>): () => Promise<void> {
+  let result: Promise<void> | undefined;
+  return () => (result ??= run());
+}

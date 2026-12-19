@@ -8,7 +8,7 @@
  * - send/answer/interrupt/compact append commands to the inbox;
  * - a send or compact after the child's pi exited (or after restore) starts
  *   a new terminal on the same session file;
- * - closing the scope kills and removes the terminal.
+ * - close() kills and removes the terminal.
  */
 
 import { randomBytes } from "node:crypto";
@@ -16,8 +16,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { Cause, Scope } from "effect";
-import { Effect, Queue, Stream } from "effect";
 import { resolveChildModel } from "../../../shared/child-session.ts";
 import { sessionCost } from "../../../shared/session-cost.ts";
 import {
@@ -30,8 +28,15 @@ import {
   type ParentCommand,
   tailJsonl,
 } from "../channel.ts";
-import type { CompactionOutcome, SpawnTask, SubagentEvent, SubagentMeta, SubagentSession } from "../domain.ts";
-import { SendError, SpawnError } from "../domain.ts";
+import type {
+  CompactionOutcome,
+  EventSink,
+  SpawnTask,
+  SubagentEvent,
+  SubagentMeta,
+  SubagentSession,
+} from "../domain.ts";
+import { once } from "../domain.ts";
 import { boundedError, replayTranscript } from "./pi-events.ts";
 
 const LIVENESS_MS = 3_000;
@@ -78,6 +83,7 @@ interface TerminalState {
   meta: SubagentMeta;
   settleWaiters: Array<() => void>;
   compactions: Map<string, (reply: CompactionReply) => void>;
+  launching: Promise<void> | undefined;
 }
 
 function piCommandArgs(
@@ -99,80 +105,174 @@ function piCommandArgs(
   ];
 }
 
-const makeTerminalSession = (
+function boundedFailure(error: unknown) {
+  return new Error(boundedError(error), { cause: error });
+}
+
+function withBoundedFailure<A extends unknown[], R>(run: (...args: A) => Promise<R>) {
+  return async (...args: A) => {
+    try {
+      return await run(...args);
+    } catch (error) {
+      throw boundedFailure(error);
+    }
+  };
+}
+
+async function compactTerminalSession(
+  state: TerminalState,
+  host: TerminalHost,
+  command: (value: ParentCommand) => void,
+  launch: (first: ParentCommand) => Promise<void>,
+  instructions: string | undefined,
+): Promise<CompactionOutcome> {
+  if (state.closed) throw new Error("Subagent session is closed.");
+  const id = randomBytes(4).toString("hex");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const replied = new Promise<CompactionReply>((resolve) => {
+    state.compactions.set(id, resolve);
+    timer = setTimeout(
+      () => resolve({ type: "compacted", id, errorText: "Compaction timed out." }),
+      COMPACT_TIMEOUT_MS,
+    );
+  });
+  const value: ParentCommand = { type: "compact", id, ...(instructions === undefined ? {} : { instructions }) };
+  try {
+    const live = state.address ? await host.isLive(state.address) : false;
+    if (state.closed) throw new Error("Subagent session is closed.");
+    if (live) command(value);
+    else if (state.sessionFile) await launch(value);
+    else throw new Error("The subagent's session file is unknown.");
+    const reply = await replied;
+    if (reply.errorText !== undefined || reply.tokensBefore === undefined)
+      throw new Error(reply.errorText ?? "Compaction failed.");
+    return {
+      tokensBefore: reply.tokensBefore,
+      ...(reply.estimatedTokensAfter === undefined ? {} : { estimatedTokensAfter: reply.estimatedTokensAfter }),
+    };
+  } finally {
+    clearTimeout(timer);
+    state.compactions.delete(id);
+  }
+}
+
+async function interruptTerminalSession(
+  state: TerminalState,
+  host: TerminalHost,
+  command: (value: ParentCommand) => void,
+  exited: () => void,
+) {
+  if ((!state.active && !state.paused) || state.closed) return;
+  if (!state.address || !(await host.isLive(state.address))) return exited();
+  if (state.closed) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let waiter: (() => void) | undefined;
+  const settled = new Promise<void>((resolve) => {
+    waiter = resolve;
+    state.settleWaiters.push(resolve);
+    timer = setTimeout(resolve, INTERRUPT_WAIT_MS);
+  });
+  try {
+    command({ type: "interrupt" });
+    await settled;
+  } finally {
+    clearTimeout(timer);
+    if (waiter) {
+      const index = state.settleWaiters.indexOf(waiter);
+      if (index >= 0) state.settleWaiters.splice(index, 1);
+    }
+  }
+}
+
+async function makeTerminalSession(
   options: TerminalBackendOptions,
   task: SpawnTask,
+  onEvent: EventSink,
   sessionFilePath?: string,
-): Effect.Effect<SubagentSession, SpawnError, Scope.Scope> =>
-  Effect.gen(function* () {
-    const { host } = options;
-    const model = yield* Effect.try({
-      try: () =>
-        sessionFilePath || !task.parent.modelRegistry
-          ? undefined
-          : resolveChildModel(task.parent.modelRegistry, task.model, task.parent.inheritedModel),
-      catch: (error) => new SpawnError({ message: boundedError(error) }),
-    });
-    const thinking = sessionFilePath ? undefined : (task.reasoningEffort ?? task.parent.inheritedThinkingLevel);
-    const events = yield* Queue.make<SubagentEvent, Cause.Done>();
-    const state: TerminalState = {
-      closed: false,
-      active: false,
-      paused: false,
-      runStarted: false,
-      address: undefined,
-      dir: undefined,
-      stopTail: undefined,
-      sessionFile: sessionFilePath,
-      meta: {
-        ...(model ? { modelLabel: `${model.provider}/${model.id}` } : {}),
-        ...(model?.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
-        ...(sessionFilePath === undefined ? {} : { sessionFilePath }),
-      },
-      settleWaiters: [],
-      compactions: new Map(),
-    };
+): Promise<SubagentSession> {
+  const { host } = options;
+  let model: ReturnType<typeof resolveChildModel> | undefined;
+  try {
+    model =
+      sessionFilePath || !task.parent.modelRegistry
+        ? undefined
+        : resolveChildModel(task.parent.modelRegistry, task.model, task.parent.inheritedModel);
+  } catch (error) {
+    throw boundedFailure(error);
+  }
+  const thinking = sessionFilePath ? undefined : (task.reasoningEffort ?? task.parent.inheritedThinkingLevel);
+  const state: TerminalState = {
+    closed: false,
+    active: false,
+    paused: false,
+    runStarted: false,
+    address: undefined,
+    dir: undefined,
+    stopTail: undefined,
+    sessionFile: sessionFilePath,
+    meta: {
+      ...(model ? { modelLabel: `${model.provider}/${model.id}` } : {}),
+      ...(model?.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+      ...(sessionFilePath === undefined ? {} : { sessionFilePath }),
+    },
+    settleWaiters: [],
+    compactions: new Map(),
+    launching: undefined,
+  };
 
-    const emit = (event: SubagentEvent) => {
-      if (state.closed) return;
-      if (event._tag === "RunStarted") {
-        state.active = true;
-        state.paused = false;
-        state.runStarted = true;
-      }
-      if (event._tag === "RunPaused") {
-        state.active = false;
-        state.paused = true;
-      }
-      if (event._tag === "RunSettled") {
-        state.active = false;
-        state.paused = false;
-        for (const waiter of state.settleWaiters.splice(0)) waiter();
-      }
-      if (event._tag === "MetaChanged") {
-        state.meta = { ...state.meta, ...event.meta };
-        if (event.meta.sessionFilePath) state.sessionFile = event.meta.sessionFilePath;
-      }
-      Queue.offerUnsafe(events, event);
-    };
-    const exited = () => {
-      state.address = undefined;
-      if (state.active || state.paused)
-        emit({ _tag: "RunSettled", outcome: { _tag: "Failed", errorText: "The subagent's pi exited." } });
-    };
-    const removeChannel = () => {
-      state.stopTail?.();
-      state.stopTail = undefined;
-      if (state.dir) fs.rmSync(state.dir, { recursive: true, force: true });
-      state.dir = undefined;
-    };
-    const command = (value: ParentCommand) => {
-      if (!state.dir) throw new Error("The subagent has no channel.");
-      appendLine(channelPaths(state.dir).inbox, value);
-    };
+  const emit = (event: SubagentEvent) => {
+    if (state.closed) return;
+    if (event._tag === "RunStarted") {
+      state.active = true;
+      state.paused = false;
+      state.runStarted = true;
+    }
+    if (event._tag === "RunPaused") {
+      state.active = false;
+      state.paused = true;
+    }
+    if (event._tag === "RunSettled") {
+      state.active = false;
+      state.paused = false;
+      for (const waiter of state.settleWaiters.splice(0)) waiter();
+    }
+    if (event._tag === "MetaChanged") {
+      state.meta = { ...state.meta, ...event.meta };
+      if (event.meta.sessionFilePath) state.sessionFile = event.meta.sessionFilePath;
+    }
+    onEvent(event);
+  };
+  const exited = () => {
+    state.address = undefined;
+    if (state.active || state.paused)
+      emit({ _tag: "RunSettled", outcome: { _tag: "Failed", errorText: "The subagent's pi exited." } });
+  };
+  const removeChannel = () => {
+    state.stopTail?.();
+    state.stopTail = undefined;
+    if (state.dir) fs.rmSync(state.dir, { recursive: true, force: true });
+    state.dir = undefined;
+  };
+  const command = (value: ParentCommand) => {
+    if (!state.dir) throw new Error("The subagent has no channel.");
+    appendLine(channelPaths(state.dir).inbox, value);
+  };
 
-    /** Start a terminal whose pi handles `first` first. */
-    const launch = async (first: ParentCommand) => {
+  /** Start a terminal whose pi handles `first` first. Serialized so concurrent restarts never orphan a terminal. */
+  const launch = (first: ParentCommand) => {
+    const prev = state.launching;
+    const run = (async () => {
+      await prev?.catch(() => {});
+      if (state.closed) throw new Error("Subagent session is closed.");
+      if (state.address && (await host.isLive(state.address))) {
+        if (state.closed) throw new Error("Subagent session is closed.");
+        if (first.type === "send") {
+          state.active = true;
+          state.paused = false;
+        }
+        command(first);
+        return;
+      }
       removeChannel();
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-"));
       state.dir = dir;
@@ -188,165 +288,127 @@ const makeTerminalSession = (
       state.paused = false;
       state.runStarted = false;
       try {
-        state.address = await host.start({
+        const address = await host.start({
           title: task.title,
           cwd: task.cwd,
           env: { [CHANNEL_ENV]: dir },
           command: [...options.piCommand, ...piArgs],
         });
+        if (state.closed) {
+          removeChannel();
+          await host.stop(address).catch(() => {});
+          throw new Error("Subagent session is closed.");
+        }
+        state.address = address;
       } catch (error) {
         state.active = false;
         removeChannel();
         throw error;
       }
-    };
+    })();
+    state.launching = run;
+    void run
+      .finally(() => {
+        if (state.launching === run) state.launching = undefined;
+      })
+      .catch(() => {});
+    return run;
+  };
 
-    // Rex's tab close button kills the pi with no hook to detach it, so a run cut off
-    // after it started continues in a new terminal. Requiring a run start avoids a
-    // restart loop when the new pi dies at startup.
-    const lost = () => {
-      if (state.closed || !state.runStarted || !state.sessionFile) return exited();
-      state.address = undefined;
-      launch({ type: "send", text: RESUME_TEXT }).catch((error: unknown) =>
-        emit({ _tag: "RunSettled", outcome: { _tag: "Failed", errorText: boundedError(error) } }),
-      );
-    };
+  // Rex's tab close button kills the pi with no hook to detach it, so a run cut off
+  // after it started continues in a new terminal. Requiring a run start avoids a
+  // restart loop when the new pi dies at startup.
+  const lost = () => {
+    if (state.closed || !state.runStarted || !state.sessionFile) return exited();
+    state.address = undefined;
+    launch({ type: "send", text: RESUME_TEXT }).catch((error: unknown) =>
+      emit({ _tag: "RunSettled", outcome: { _tag: "Failed", errorText: boundedError(error) } }),
+    );
+  };
 
-    const liveness = setInterval(() => {
-      const address = state.address;
-      if (!address || (!state.active && !state.paused)) return;
-      void host.isLive(address).then((live) => {
+  const liveness = setInterval(() => {
+    const address = state.address;
+    if (!address || (!state.active && !state.paused)) return;
+    host
+      .isLive(address)
+      .then((live) => {
         if (!live && state.address === address) {
           if (state.active) lost();
           else exited();
         }
-      });
-    }, LIVENESS_MS);
+      })
+      .catch(() => {});
+  }, LIVENESS_MS);
 
-    yield* Effect.addFinalizer(() =>
-      Effect.promise(async () => {
-        clearInterval(liveness);
-        const address = state.address;
-        state.closed = true;
-        for (const waiter of state.settleWaiters.splice(0)) waiter();
-        for (const [id, resolve] of state.compactions)
-          resolve({ type: "compacted", id, errorText: "Subagent session is closed." });
-        removeChannel();
-        if (address) await host.stop(address);
-        Queue.endUnsafe(events);
-      }),
-    );
-
-    if (sessionFilePath) {
-      yield* Effect.try({
-        try: () => {
-          const manager = SessionManager.open(sessionFilePath, undefined, task.cwd);
-          replayTranscript(manager.buildSessionContext().messages, emit);
-          emit({ _tag: "UsageChanged", cost: sessionCost(manager.getEntries()) });
-        },
-        catch: (error) => new SpawnError({ message: boundedError(error) }),
-      });
-    } else {
-      yield* Effect.tryPromise({
-        try: () => launch({ type: "send", text: task.prompt }),
-        catch: (error) => new SpawnError({ message: boundedError(error) }),
-      });
-    }
-
-    const toSendError = (error: unknown) => new SendError({ message: boundedError(error) });
-    return {
-      meta: Effect.sync(() => state.meta),
-      events: Stream.fromQueue(events),
-      send: (text) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (state.closed) throw new Error("Subagent session is closed.");
-            if (state.address && (state.active || (await host.isLive(state.address)))) {
-              state.active = true;
-              state.paused = false;
-              command({ type: "send", text });
-              return;
-            }
-            if (!state.sessionFile) throw new Error("The subagent's session file is unknown.");
-            await launch({ type: "send", text });
-          },
-          catch: toSendError,
-        }),
-      compact: (instructions) =>
-        Effect.tryPromise({
-          try: async (): Promise<CompactionOutcome> => {
-            if (state.closed) throw new Error("Subagent session is closed.");
-            const id = randomBytes(4).toString("hex");
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            const replied = new Promise<CompactionReply>((resolve) => {
-              state.compactions.set(id, resolve);
-              timer = setTimeout(
-                () => resolve({ type: "compacted", id, errorText: "Compaction timed out." }),
-                COMPACT_TIMEOUT_MS,
-              );
-            });
-            const value: ParentCommand = {
-              type: "compact",
-              id,
-              ...(instructions === undefined ? {} : { instructions }),
-            };
-            try {
-              if (state.address && (await host.isLive(state.address))) command(value);
-              else if (state.sessionFile) await launch(value);
-              else throw new Error("The subagent's session file is unknown.");
-              const reply = await replied;
-              if (reply.errorText !== undefined || reply.tokensBefore === undefined)
-                throw new Error(reply.errorText ?? "Compaction failed.");
-              return {
-                tokensBefore: reply.tokensBefore,
-                ...(reply.estimatedTokensAfter === undefined
-                  ? {}
-                  : { estimatedTokensAfter: reply.estimatedTokensAfter }),
-              };
-            } finally {
-              clearTimeout(timer);
-              state.compactions.delete(id);
-            }
-          },
-          catch: toSendError,
-        }),
-      answer: (questionId, text) =>
-        Effect.try({
-          try: () => command({ type: "answer", questionId, text }),
-          catch: toSendError,
-        }),
-      interrupt: Effect.promise(async () => {
-        if ((!state.active && !state.paused) || state.closed) return;
-        if (!state.address || !(await host.isLive(state.address))) return exited();
-        const settled = new Promise<void>((resolve) => {
-          state.settleWaiters.push(resolve);
-          setTimeout(resolve, INTERRUPT_WAIT_MS);
-        });
-        command({ type: "interrupt" });
-        await settled;
-      }),
-      ...(host.open === undefined
-        ? {}
-        : {
-            open: Effect.tryPromise({
-              try: async () => {
-                if (state.closed) throw new Error("Subagent session is closed.");
-                if (!state.address || !(await host.isLive(state.address))) {
-                  if (!state.sessionFile) throw new Error("The subagent's session file is unknown.");
-                  // An interrupt with no run to stop starts the pi without giving it work.
-                  await launch({ type: "interrupt" });
-                }
-                if (state.address) await host.open?.(state.address, task.title);
-              },
-              catch: toSendError,
-            }),
-          }),
-    } satisfies SubagentSession;
+  const close = once(async () => {
+    clearInterval(liveness);
+    const address = state.address;
+    const launching = state.launching;
+    state.closed = true;
+    for (const waiter of state.settleWaiters.splice(0)) waiter();
+    for (const [id, resolve] of state.compactions)
+      resolve({ type: "compacted", id, errorText: "Subagent session is closed." });
+    removeChannel();
+    if (address) await host.stop(address);
+    if (launching) await launching.catch(() => {});
   });
+
+  try {
+    if (sessionFilePath) {
+      const manager = SessionManager.open(sessionFilePath, undefined, task.cwd);
+      replayTranscript(manager.buildSessionContext().messages, emit);
+      emit({ _tag: "UsageChanged", cost: sessionCost(manager.getEntries()) });
+    } else {
+      await launch({ type: "send", text: task.prompt });
+    }
+  } catch (error) {
+    await close().catch(() => {});
+    throw boundedFailure(error);
+  }
+
+  const open = async () => {
+    if (state.closed) throw new Error("Subagent session is closed.");
+    const live = state.address ? await host.isLive(state.address) : false;
+    if (state.closed) throw new Error("Subagent session is closed.");
+    if (!live) {
+      if (!state.sessionFile) throw new Error("The subagent's session file is unknown.");
+      // An interrupt with no run to stop starts the pi without giving it work.
+      await launch({ type: "interrupt" });
+    }
+    if (!state.closed && state.address) await host.open?.(state.address, task.title);
+  };
+
+  return {
+    meta: () => state.meta,
+    send: withBoundedFailure(async (text: string) => {
+      if (state.closed) throw new Error("Subagent session is closed.");
+      const live = state.address ? state.active || (await host.isLive(state.address)) : false;
+      if (state.closed) throw new Error("Subagent session is closed.");
+      if (live) {
+        state.active = true;
+        state.paused = false;
+        command({ type: "send", text });
+        return;
+      }
+      if (!state.sessionFile) throw new Error("The subagent's session file is unknown.");
+      await launch({ type: "send", text });
+    }),
+    compact: withBoundedFailure((instructions?: string) =>
+      compactTerminalSession(state, host, command, launch, instructions),
+    ),
+    answer: withBoundedFailure(async (questionId: string, text: string) =>
+      command({ type: "answer", questionId, text }),
+    ),
+    interrupt: () => interruptTerminalSession(state, host, command, exited).catch(() => {}),
+    ...(host.open === undefined ? {} : { open: withBoundedFailure(open) }),
+    close,
+  };
+}
 
 export function makeTerminalBackend(options: TerminalBackendOptions) {
   return {
-    spawn: (task: SpawnTask) => makeTerminalSession(options, task),
-    resume: (task: SpawnTask, sessionFilePath: string) => makeTerminalSession(options, task, sessionFilePath),
+    spawn: (task: SpawnTask, onEvent: EventSink) => makeTerminalSession(options, task, onEvent),
+    resume: (task: SpawnTask, sessionFilePath: string, onEvent: EventSink) =>
+      makeTerminalSession(options, task, onEvent, sessionFilePath),
   };
 }

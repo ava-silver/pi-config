@@ -40,11 +40,18 @@ export interface TaskGroup {
 
 export const TASK_SECTION_SEPARATOR = "\n\n---\n\n";
 
-/** Rejects when `signal` aborts before `promise` settles. */
-export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted();
+/** Rejects with `message` when `signal` aborts before `promise` settles. */
+export function untilAborted<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  message = "Wait aborted. The tasks keep running.",
+): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new Error(message));
+  }
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new Error("Wait aborted. The tasks keep running."));
+    const onAbort = () => reject(new Error(message));
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
   });
@@ -93,17 +100,29 @@ export class BackgroundTasks {
     options: { signal: AbortSignal; stop: AbortSignal; onProgress?: ((text: string) => void) | undefined },
   ): Promise<TaskSnapshot> {
     const { signal, stop, onProgress } = options;
-    const both = AbortSignal.any([signal, stop]);
-    const parts = await Promise.all(
+    const failed = new AbortController();
+    const both = AbortSignal.any([signal, stop, failed.signal]);
+    const settled = await Promise.allSettled(
       this.group(ids).map(async ({ kind, ids: kindIds }) => {
         try {
           return { text: await kind.settle(kindIds, both, onProgress), pending: [] };
         } catch (error) {
-          if (signal.aborted || !stop.aborted) throw error;
+          if (signal.aborted || failed.signal.aborted || !stop.aborted) {
+            failed.abort();
+            throw error;
+          }
           return kind.snapshot(kindIds);
         }
       }),
     );
+    const rejected = settled.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (rejected) throw rejected.reason;
+    const parts = settled
+      .filter(
+        (result): result is PromiseFulfilledResult<{ text: string; pending: string[] }> =>
+          result.status === "fulfilled",
+      )
+      .map((result) => result.value);
     return {
       text: truncateHead(
         parts

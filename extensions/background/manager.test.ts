@@ -1,22 +1,16 @@
 /**
- * End-to-end smoke tests: manager behavior through a real ManagedRuntime,
- * exactly as the tool handlers drive it. Uses a scripted stub session for
- * deterministic, process-free runs.
+ * End-to-end smoke tests: manager behavior exactly as the tool handlers drive
+ * it. Uses a scripted stub session for deterministic, process-free runs, and
+ * hand-built sessions where a test needs precise control over a backend.
  */
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Effect, ManagedRuntime } from "effect";
 import { makeStubSpawn } from "./src/backends/stub.ts";
-import type { ParentContext, SpawnTask } from "./src/domain.ts";
-import {
-  makeSubagentManagerLayer,
-  MAX_RUNNING,
-  SubagentManager,
-  SubagentManagerLive,
-  type SubagentManagerShape,
-} from "./src/manager.ts";
-import { runTool } from "./src/runtime.ts";
+import type { EventSink, ParentContext, SpawnTask, SubagentSession } from "./src/domain.ts";
+import { createSubagentManager, MAX_RUNNING, MAX_TRACKED, type SubagentManager } from "./src/manager.ts";
+import { resumePiSession, spawnPiSession } from "./src/backends/pi.ts";
+import { untilAborted } from "./src/tasks.ts";
 
 const stubSpawn = makeStubSpawn({
   defaultModelLabel: "pi/stub",
@@ -24,11 +18,6 @@ const stubSpawn = makeStubSpawn({
   toolName: "Bash",
   cadenceMs: 30,
 });
-
-const createStubRuntime = () => ManagedRuntime.make(makeSubagentManagerLayer(stubSpawn));
-
-// Uses production spawnPiSession — fails fast without a model registry.
-const createPiRuntime = () => ManagedRuntime.make(SubagentManagerLive);
 
 const parent: ParentContext = {
   parentCwd: process.cwd(),
@@ -39,28 +28,50 @@ function task(prompt: string): SpawnTask {
   return { prompt, title: "test", cwd: process.cwd(), parent };
 }
 
-async function withManager(
-  run: (manager: SubagentManagerShape, runtime: ReturnType<typeof createStubRuntime>) => Promise<void>,
-) {
-  const runtime = createStubRuntime();
+async function withManager(run: (manager: SubagentManager) => Promise<void>) {
+  const manager = createSubagentManager(stubSpawn);
   try {
-    const manager = await runtime.runPromise(SubagentManager);
-    await run(manager, runtime);
+    await run(manager);
   } finally {
-    await runtime.dispose();
+    await manager.dispose();
   }
 }
 
+function fakeSession(overrides: Partial<SubagentSession> = {}): SubagentSession {
+  return {
+    meta: () => ({ modelLabel: "fake/model" }),
+    send: async () => {},
+    answer: async () => {},
+    compact: async () => ({ tokensBefore: 10 }),
+    interrupt: async () => {},
+    close: async () => {},
+    ...overrides,
+  };
+}
+
+/** A spawn whose session settles immediately with `finalText`. */
+function settledSpawn(session: () => SubagentSession, finalText = "done") {
+  return async (_task: SpawnTask, onEvent: EventSink) => {
+    onEvent({ _tag: "RunSettled", outcome: { _tag: "Completed", finalText } });
+    return session();
+  };
+}
+
+async function waitUntil(condition: () => boolean) {
+  for (let i = 0; i < 200 && !condition(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(condition(), "condition was not met in time");
+}
+
 test("stub subagent completes and delivers a final result", async () => {
-  await withManager(async (manager, runtime) => {
+  await withManager(async (manager) => {
     const settled: Array<{ id: string; consumed: boolean }> = [];
     manager.view.setOnSettled((snap, consumed) => settled.push({ id: snap.id, consumed }));
 
-    const snap = await runTool(runtime, manager.spawn(task("Say hello")));
+    const snap = await manager.spawn(task("Say hello"));
     assert.equal(snap.status, "running");
     assert.ok(snap.meta.sessionFilePath);
 
-    await runTool(runtime, manager.waitFor([snap.id]));
+    await manager.waitFor([snap.id]);
     const done = manager.view.get(snap.id);
     assert.ok(done);
     assert.equal(done.status, "done");
@@ -73,15 +84,13 @@ test("stub subagent completes and delivers a final result", async () => {
 });
 
 test("FAIL: prompts settle as errors; unconsumed settles are delivered", async () => {
-  await withManager(async (manager, runtime) => {
+  await withManager(async (manager) => {
     const settled: Array<{ id: string; consumed: boolean }> = [];
     manager.view.setOnSettled((snap, consumed) => settled.push({ id: snap.id, consumed }));
 
-    const snap = await runTool(runtime, manager.spawn(task("FAIL: blow up please")));
+    const snap = await manager.spawn(task("FAIL: blow up please"));
     // Poll without wait-interest so the settle is delivered unconsumed.
-    while (manager.view.get(snap.id)?.status === "running") {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
+    await waitUntil(() => manager.view.get(snap.id)?.status !== "running");
     const failed = manager.view.get(snap.id);
     assert.equal(failed?.status, "error");
     assert.match(failed?.errorText ?? "", /task failed/);
@@ -90,64 +99,51 @@ test("FAIL: prompts settle as errors; unconsumed settles are delivered", async (
 });
 
 test("cancel interrupts a running stub subagent", async () => {
-  await withManager(async (manager, runtime) => {
-    const snap = await runTool(runtime, manager.spawn(task("Long running task")));
-    const report = await runTool(runtime, manager.cancel([snap.id]));
+  await withManager(async (manager) => {
+    const snap = await manager.spawn(task("Long running task"));
+    const report = await manager.cancel([snap.id]);
     assert.deepEqual(report, [{ id: snap.id, title: "test", status: "error", cancelled: true }]);
     assert.equal(manager.view.get(snap.id)?.errorText, "Run was aborted");
   });
 });
 
 test("the concurrency cap rejects a subagent over the limit", async () => {
-  await withManager(async (manager, runtime) => {
-    const spawns = await runTool(
-      runtime,
-      Effect.forEach(
-        Array.from({ length: MAX_RUNNING }, (_, i) => i + 1),
-        (n) => manager.spawn(task(`Task ${n}`)),
-        { concurrency: "unbounded" },
-      ),
+  await withManager(async (manager) => {
+    const spawns = await Promise.all(
+      Array.from({ length: MAX_RUNNING }, (_, i) => manager.spawn(task(`Task ${i + 1}`))),
     );
     assert.equal(spawns.length, MAX_RUNNING);
-    await assert.rejects(runTool(runtime, manager.spawn(task(`Task ${MAX_RUNNING + 1}`))), /Max \d+ subagents/);
+    await assert.rejects(manager.spawn(task(`Task ${MAX_RUNNING + 1}`)), /Max \d+ subagents/);
   });
 });
 
 test("pi spawn fails fast without the parent model registry", async () => {
-  const runtime = createPiRuntime();
+  const manager = createSubagentManager(spawnPiSession, resumePiSession);
   try {
-    const manager = await runtime.runPromise(SubagentManager);
-    await assert.rejects(runTool(runtime, manager.spawn(task("needs a registry"))), /model registry/);
+    await assert.rejects(manager.spawn(task("needs a registry")), /model registry/);
     assert.equal(manager.view.list().filter((s) => s.status === "running").length, 0);
   } finally {
-    await runtime.dispose();
+    await manager.dispose();
   }
 });
 
 test("idle restarts respect the concurrency cap", async () => {
-  await withManager(async (manager, runtime) => {
-    const settled = await runTool(runtime, manager.spawn(task("early finisher")));
-    await runTool(runtime, manager.waitFor([settled.id]));
-    await runTool(
-      runtime,
-      Effect.forEach(
-        Array.from({ length: MAX_RUNNING }, (_, i) => i + 1),
-        (n) => manager.spawn(task(`Task ${n}`)),
-        { concurrency: "unbounded" },
-      ),
-    );
-    await assert.rejects(runTool(runtime, manager.send(settled.id, "go again")), /Max \d+ subagents/);
+  await withManager(async (manager) => {
+    const settled = await manager.spawn(task("early finisher"));
+    await manager.waitFor([settled.id]);
+    await Promise.all(Array.from({ length: MAX_RUNNING }, (_, i) => manager.spawn(task(`Task ${i + 1}`))));
+    await assert.rejects(manager.send(settled.id, "go again"), /Max \d+ subagents/);
     assert.equal(manager.view.get(settled.id)?.status, "done");
   });
 });
 
 test("a wait returns a question without a duplicate automatic delivery", async () => {
-  await withManager(async (manager, runtime) => {
+  await withManager(async (manager) => {
     const questions: Array<{ text: string; consumed: boolean }> = [];
     manager.view.setOnQuestion((_snap, question, consumed) => questions.push({ text: question.text, consumed }));
 
-    const snap = await runTool(runtime, manager.spawn(task("ASK: Which API should I use?")));
-    await runTool(runtime, manager.waitFor([snap.id]));
+    const snap = await manager.spawn(task("ASK: Which API should I use?"));
+    await manager.waitFor([snap.id]);
 
     const waiting = manager.view.get(snap.id);
     assert.equal(waiting?.status, "running");
@@ -157,10 +153,10 @@ test("a wait returns a question without a duplicate automatic delivery", async (
     );
     assert.deepEqual(questions, [{ text: "Which API should I use?", consumed: true }]);
 
-    const answered = await runTool(runtime, manager.message(snap.id, "Use the SDK API."));
+    const answered = await manager.message(snap.id, "Use the SDK API.");
     assert.equal(answered.kind, "answered");
     if (answered.kind === "answered") assert.equal(answered.question.text, "Which API should I use?");
-    await runTool(runtime, manager.waitFor([snap.id]));
+    await manager.waitFor([snap.id]);
 
     const done = manager.view.get(snap.id);
     assert.equal(done?.status, "done");
@@ -170,14 +166,14 @@ test("a wait returns a question without a duplicate automatic delivery", async (
 });
 
 test("messaging a settled subagent reactivates it immediately", async () => {
-  await withManager(async (manager, runtime) => {
-    const snap = await runTool(runtime, manager.spawn(task("First turn")));
-    await runTool(runtime, manager.waitFor([snap.id]));
+  await withManager(async (manager) => {
+    const snap = await manager.spawn(task("First turn"));
+    await manager.waitFor([snap.id]);
     assert.equal(manager.view.get(snap.id)?.status, "done");
 
-    await runTool(runtime, manager.send(snap.id, "Second turn"));
+    await manager.send(snap.id, "Second turn");
     assert.equal(manager.view.get(snap.id)?.status, "running");
-    await runTool(runtime, manager.waitFor([snap.id]));
+    await manager.waitFor([snap.id]);
     const afterSecond = manager.view.get(snap.id);
     assert.equal(afterSecond?.status, "done");
     assert.match(afterSecond?.finalText ?? "", /Second turn/);
@@ -186,28 +182,235 @@ test("messaging a settled subagent reactivates it immediately", async () => {
 });
 
 test("compaction refuses running subagents and compacts settled ones", async () => {
-  await withManager(async (manager, runtime) => {
-    const running = await runTool(runtime, manager.spawn(task("Still going")));
-    const refused = await runTool(runtime, manager.compact([running.id]));
+  await withManager(async (manager) => {
+    const running = await manager.spawn(task("Still going"));
+    const refused = await manager.compact([running.id]);
     assert.match(refused[0]?.errorText ?? "", /still running/);
 
-    await runTool(runtime, manager.waitFor([running.id]));
-    const [compacted] = await runTool(runtime, manager.compact([running.id]));
+    await manager.waitFor([running.id]);
+    const [compacted] = await manager.compact([running.id]);
     assert.deepEqual(compacted, { id: running.id, title: "test", tokensBefore: 50_000, estimatedTokensAfter: 5_000 });
     assert.equal(manager.view.get(running.id)?.usage.tokens, 5_000);
   });
 });
 
 test("removal refuses running subagents and untracks settled ones", async () => {
-  await withManager(async (manager, runtime) => {
-    const snap = await runTool(runtime, manager.spawn(task("Still going")));
-    const [refused] = await runTool(runtime, manager.remove([snap.id]));
+  await withManager(async (manager) => {
+    const snap = await manager.spawn(task("Still going"));
+    const [refused] = await manager.remove([snap.id]);
     assert.match(refused?.errorText ?? "", /still running/);
     assert.ok(manager.view.get(snap.id));
 
-    await runTool(runtime, manager.waitFor([snap.id]));
-    assert.deepEqual(await runTool(runtime, manager.remove([snap.id])), [{ id: snap.id, title: "test" }]);
+    await manager.waitFor([snap.id]);
+    assert.deepEqual(await manager.remove([snap.id]), [{ id: snap.id, title: "test" }]);
     assert.equal(manager.view.get(snap.id), undefined);
-    await assert.rejects(runTool(runtime, manager.send(snap.id, "again")), /no longer tracked/);
+    await assert.rejects(manager.send(snap.id, "again"), /no longer tracked/);
   });
+});
+
+test("aborting a wait releases its interest and leaves the subagent running", async () => {
+  await withManager(async (manager) => {
+    const settled: Array<{ id: string; consumed: boolean }> = [];
+    manager.view.setOnSettled((snap, consumed) => settled.push({ id: snap.id, consumed }));
+    const snap = await manager.spawn(task("Keep working"));
+
+    const controller = new AbortController();
+    const waiting = manager.waitFor([snap.id], undefined, controller.signal);
+    controller.abort();
+    await assert.rejects(waiting, /Wait aborted\. Subagents keep running\./);
+    assert.equal(manager.view.get(snap.id)?.status, "running");
+
+    await waitUntil(() => manager.view.get(snap.id)?.status === "done");
+    assert.deepEqual(settled, [{ id: snap.id, consumed: false }]);
+  });
+});
+
+test("events a backend emits while spawning are folded in order once it is tracked", async () => {
+  const manager = createSubagentManager(async (_task, onEvent) => {
+    onEvent({ _tag: "MetaChanged", meta: { sessionFilePath: "/tmp/early.jsonl" } });
+    onEvent({ _tag: "UserMessage", text: "first" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    onEvent({ _tag: "AssistantMessage", parts: [{ type: "text", text: "second" }] });
+    return fakeSession();
+  });
+  try {
+    const snap = await manager.spawn(task("early events"));
+    assert.equal(snap.meta.sessionFilePath, "/tmp/early.jsonl");
+    assert.deepEqual(
+      snap.transcript.map((item) => item.kind),
+      ["user", "assistant"],
+    );
+    assert.equal(snap.turns, 1);
+  } finally {
+    await manager.dispose();
+  }
+});
+
+test("restore tracks resumable records as idle and skips ones that cannot resume", async () => {
+  const resumed: string[] = [];
+  const manager = createSubagentManager(stubSpawn, async (resumeTask, sessionFilePath, onEvent) => {
+    if (sessionFilePath === "/tmp/broken.jsonl") throw new Error("resume failed");
+    resumed.push(resumeTask.title);
+    onEvent({ _tag: "UserMessage", text: resumeTask.prompt });
+    return fakeSession({ meta: () => ({ modelLabel: "fake/resumed", sessionFilePath }) });
+  });
+  const record = {
+    version: 1 as const,
+    prompt: "Restore me",
+    cwd: process.cwd(),
+    createdAt: 1,
+    finalText: "partial",
+    meta: { sessionFilePath: "/tmp/restored.jsonl", contextWindow: 100_000 },
+  };
+  try {
+    await manager.restore(
+      [
+        { ...record, id: "sa-1", title: "was running", status: "running", contextTokens: 4_000 },
+        { ...record, id: "sa-2", title: "broken", status: "done", meta: { sessionFilePath: "/tmp/broken.jsonl" } },
+        { ...record, id: "sa-3", title: "no session", status: "done", meta: {} },
+      ],
+      parent,
+    );
+    assert.deepEqual(resumed, ["was running"]);
+    assert.deepEqual(
+      manager.view.list().map((snap) => snap.id),
+      ["sa-1"],
+    );
+    const restored = manager.view.get("sa-1");
+    assert.equal(restored?.status, "paused");
+    assert.equal(restored?.finalText, "partial");
+    assert.equal(restored?.meta.modelLabel, "fake/resumed");
+    assert.deepEqual(restored?.usage, { tokens: 4_000, contextWindow: 100_000 });
+    assert.deepEqual(restored?.transcript, [{ kind: "user", text: "Restore me" }]);
+  } finally {
+    await manager.dispose();
+  }
+});
+
+test("dispose closes every session even when one fails to close", async () => {
+  const closed: string[] = [];
+  let spawned = 0;
+  const manager = createSubagentManager(
+    settledSpawn(() => {
+      const name = `s${++spawned}`;
+      return fakeSession({
+        close: async () => {
+          if (name === "s1") throw new Error("close failed");
+          closed.push(name);
+        },
+      });
+    }),
+  );
+  await manager.spawn(task("one"));
+  await manager.spawn(task("two"));
+  await manager.dispose();
+  assert.deepEqual(closed, ["s2"]);
+  assert.equal(manager.view.size(), 0);
+});
+
+test("aborting a compaction wait keeps the subagent compacting until compaction finishes", async () => {
+  let finish: (() => void) | undefined;
+  const sent: string[] = [];
+  const manager = createSubagentManager(
+    settledSpawn(() =>
+      fakeSession({
+        compact: () =>
+          new Promise((resolve) => {
+            finish = () => resolve({ tokensBefore: 100, estimatedTokensAfter: 10 });
+          }),
+        send: async (text) => void sent.push(text),
+      }),
+    ),
+  );
+  try {
+    const snap = await manager.spawn(task("compact me"));
+    const controller = new AbortController();
+    const compacting = manager.compact([snap.id]);
+    const waiting = untilAborted(compacting, controller.signal, "Compaction wait aborted.");
+    controller.abort();
+    await assert.rejects(waiting, /Compaction wait aborted\./);
+
+    assert.equal(manager.view.get(snap.id)?.compacting, true);
+    await assert.rejects(manager.send(snap.id, "too soon"), /is compacting/);
+
+    finish?.();
+    assert.deepEqual(await compacting, [{ id: snap.id, title: "test", tokensBefore: 100, estimatedTokensAfter: 10 }]);
+    assert.equal(manager.view.get(snap.id)?.compacting, false);
+    await manager.send(snap.id, "now");
+    assert.deepEqual(sent, ["now"]);
+  } finally {
+    await manager.dispose();
+  }
+});
+
+test("cancel resolves when dispose runs concurrently with a pending interrupt", async () => {
+  let finishInterrupt: (() => void) | undefined;
+  const manager = createSubagentManager(async () =>
+    fakeSession({
+      interrupt: () =>
+        new Promise<void>((resolve) => {
+          finishInterrupt = resolve;
+        }),
+      close: async () => {
+        finishInterrupt?.();
+      },
+    }),
+  );
+  const snap = await manager.spawn(task("hang"));
+  const cancelling = manager.cancel([snap.id]);
+  await manager.dispose();
+  const report = await cancelling;
+  assert.deepEqual(report, [{ id: snap.id, title: "?", status: "error", cancelled: true }]);
+});
+
+test("cancel force-settles and closes a session whose interrupt returns without settling", async () => {
+  let closed = false;
+  const manager = createSubagentManager(async () =>
+    fakeSession({
+      interrupt: async () => {},
+      close: async () => {
+        closed = true;
+      },
+    }),
+  );
+  try {
+    const snap = await manager.spawn(task("silent interrupt"));
+    const report = await manager.cancel([snap.id]);
+    assert.deepEqual(report, [{ id: snap.id, title: "test", status: "error", cancelled: true }]);
+    assert.equal(closed, true);
+    assert.match(manager.view.get(snap.id)?.errorText ?? "", /force-disposed/);
+  } finally {
+    await manager.dispose();
+  }
+});
+
+test("pruning settled subagents skips one that is currently compacting", async () => {
+  let finishCompact: (() => void) | undefined;
+  let firstClosed = false;
+  let index = 0;
+  const manager = createSubagentManager(
+    settledSpawn(() => {
+      const isFirst = ++index === 1;
+      return fakeSession({
+        compact: () =>
+          new Promise((resolve) => {
+            finishCompact = () => resolve({ tokensBefore: 100, estimatedTokensAfter: 10 });
+          }),
+        close: async () => {
+          if (isFirst) firstClosed = true;
+        },
+      });
+    }),
+  );
+  try {
+    const first = await manager.spawn(task("first"));
+    const compacting = manager.compact([first.id]);
+    for (let i = 0; i < MAX_TRACKED + 2; i++) await manager.spawn(task(`other-${i}`));
+    assert.ok(manager.view.get(first.id));
+    assert.equal(firstClosed, false);
+    finishCompact?.();
+    await compacting;
+  } finally {
+    await manager.dispose();
+  }
 });

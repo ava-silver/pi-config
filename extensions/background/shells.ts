@@ -69,7 +69,6 @@ interface Terminal {
   killNotify: boolean;
   artifactBytes: number;
   artifactStatus: "available" | "truncated" | "unavailable";
-  abortCleanup: (() => void) | undefined;
 }
 
 let counter = 0;
@@ -216,19 +215,38 @@ interface ShellManager {
   listeners: Set<() => void>;
   shutdown(): Promise<void>;
   refresh(): void;
-  spawn(opts: { command: string; title: string; cwd: string }, signal?: AbortSignal): Promise<Terminal>;
+  spawn(opts: { command: string; title: string; cwd: string }): Promise<Terminal>;
   kill(terminal: Terminal, notify: boolean): boolean;
 }
 
-function createTerminal(
-  opts: { command: string; title: string; cwd: string },
-  artifact: {
-    dir: string | undefined;
-    path: string | undefined;
-    stream: fs.WriteStream | undefined;
-    status: Terminal["artifactStatus"];
-  },
-): Terminal {
+interface OpenedArtifact {
+  dir: string | undefined;
+  path: string | undefined;
+  stream: fs.WriteStream | undefined;
+  status: Terminal["artifactStatus"];
+}
+
+async function openTerminalArtifact(): Promise<OpenedArtifact> {
+  let dir: string | undefined;
+  let stream: fs.WriteStream | undefined;
+  try {
+    dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-terminal-"));
+    await fs.promises.chmod(dir, 0o700);
+    const artifactPath = path.join(dir, "output.log");
+    stream = fs.createWriteStream(artifactPath, { flags: "w", mode: 0o600 });
+    await new Promise<void>((resolve, reject) => {
+      stream?.once("open", resolve);
+      stream?.once("error", reject);
+    });
+    return { dir, path: artifactPath, stream, status: "available" };
+  } catch {
+    stream?.destroy();
+    await removeTerminalArtifactDirectory(dir);
+    return { dir: undefined, path: undefined, stream: undefined, status: "unavailable" };
+  }
+}
+
+function createTerminal(opts: { command: string; title: string; cwd: string }, artifact: OpenedArtifact): Terminal {
   let resolveSettled: () => void = () => undefined;
   const settled = new Promise<void>((resolve) => {
     resolveSettled = resolve;
@@ -258,13 +276,14 @@ function createTerminal(
     killNotify: false,
     artifactBytes: 0,
     artifactStatus: artifact.status,
-    abortCleanup: undefined,
   };
 }
 
 function createShellManager(events: EventBus): ShellManager {
   const terminals = new Map<string, Terminal>();
   const listeners = new Set<() => void>();
+  let reserved = 0;
+  let generation = 0;
   const updateStatus = () => {
     const visible = [...terminals.values()].filter((terminal) => !terminal.killRequested);
     if (visible.length === 0) {
@@ -284,8 +303,6 @@ function createShellManager(events: EventBus): ShellManager {
   };
   const closeArtifact = async (terminal: Terminal) => {
     await finishArtifact(terminal);
-    terminal.abortCleanup?.();
-    terminal.abortCleanup = undefined;
   };
   const settleTerminal = (
     terminal: Terminal,
@@ -330,77 +347,52 @@ function createShellManager(events: EventBus): ShellManager {
     if (terminal.pid !== undefined) killProcessTree(terminal.pid);
     return true;
   };
-  const spawn = async (
-    opts: { command: string; title: string; cwd: string },
-    signal?: AbortSignal,
-  ): Promise<Terminal> => {
+  const spawn = async (opts: { command: string; title: string; cwd: string }): Promise<Terminal> => {
     pruneTerminals();
-    if ([...terminals.values()].filter((terminal) => terminal.status === "running").length >= MAX_RUNNING_TERMINALS)
+    const running = [...terminals.values()].filter((terminal) => terminal.status === "running").length;
+    if (running + reserved >= MAX_RUNNING_TERMINALS)
       throw new Error(`Max ${MAX_RUNNING_TERMINALS} running terminals reached.`);
-    if (terminals.size >= MAX_TRACKED_TERMINALS)
+    if (terminals.size + reserved >= MAX_TRACKED_TERMINALS)
       throw new Error(`Max ${MAX_TRACKED_TERMINALS} tracked terminals reached.`);
-    let artifactDir: string | undefined;
-    let artifactPath: string | undefined;
-    let artifactStream: fs.WriteStream | undefined;
-    let artifactStatus: Terminal["artifactStatus"] = "available";
+    reserved++;
+    const startGeneration = generation;
     try {
-      artifactDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-terminal-"));
-      await fs.promises.chmod(artifactDir, 0o700);
-      artifactPath = path.join(artifactDir, "output.log");
-      artifactStream = fs.createWriteStream(artifactPath, {
-        flags: "w",
-        mode: 0o600,
+      const artifact = await openTerminalArtifact();
+      if (generation !== startGeneration) {
+        artifact.stream?.destroy();
+        await removeTerminalArtifactDirectory(artifact.dir);
+        throw new Error("Shell manager shut down while starting terminal.");
+      }
+      const terminal = createTerminal(opts, artifact);
+      if (artifact.stream) artifact.stream.on("error", () => failArtifact(terminal));
+      terminals.set(terminal.id, terminal);
+      updateStatus();
+      const proc = child_process.spawn("bash", ["-c", opts.command], {
+        cwd: opts.cwd,
+        detached: process.platform !== "win32",
+        env: process.env,
+        stdio: ["ignore", "pipe", "pipe"],
       });
-      await new Promise<void>((resolve, reject) => {
-        artifactStream?.once("open", resolve);
-        artifactStream?.once("error", reject);
-      });
-    } catch {
-      artifactStatus = "unavailable";
-      artifactStream?.destroy();
-      await removeTerminalArtifactDirectory(artifactDir);
-      artifactDir = undefined;
-      artifactPath = undefined;
-      artifactStream = undefined;
+      terminal.proc = proc;
+      terminal.pid = proc.pid;
+      proc.stdout.on("data", (chunk: Buffer) => appendOutput(terminal, chunk));
+      proc.stderr.on("data", (chunk: Buffer) => appendOutput(terminal, chunk));
+      const settle = (code: number | null, error?: Error) => {
+        if (error) appendOutput(terminal, `\n[spawn error: ${error.message}]`);
+        const killed = terminal.killRequested;
+        void settleTerminal(
+          terminal,
+          killed || error || code !== 0 ? "error" : "done",
+          killed ? undefined : (code ?? undefined),
+          !killed || terminal.killNotify,
+        );
+      };
+      proc.on("close", (code: number | null) => settle(code));
+      proc.on("error", (error: Error) => settle(null, error));
+      return terminal;
+    } finally {
+      reserved--;
     }
-    const terminal = createTerminal(opts, {
-      dir: artifactDir,
-      path: artifactPath,
-      stream: artifactStream,
-      status: artifactStatus,
-    });
-    if (artifactStream) artifactStream.on("error", () => failArtifact(terminal));
-    terminals.set(terminal.id, terminal);
-    updateStatus();
-    const proc = child_process.spawn("bash", ["-c", opts.command], {
-      cwd: opts.cwd,
-      detached: process.platform !== "win32",
-      env: process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    terminal.proc = proc;
-    terminal.pid = proc.pid;
-    proc.stdout.on("data", (chunk: Buffer) => appendOutput(terminal, chunk));
-    proc.stderr.on("data", (chunk: Buffer) => appendOutput(terminal, chunk));
-    const settle = (code: number | null, error?: Error) => {
-      if (error) appendOutput(terminal, `\n[spawn error: ${error.message}]`);
-      const killed = terminal.killRequested;
-      void settleTerminal(
-        terminal,
-        killed || error || code !== 0 ? "error" : "done",
-        killed ? undefined : (code ?? undefined),
-        !killed || terminal.killNotify,
-      );
-    };
-    proc.on("close", (code: number | null) => settle(code));
-    proc.on("error", (error: Error) => settle(null, error));
-    const abort = () => kill(terminal, true);
-    if (signal?.aborted) abort();
-    else if (signal) {
-      signal.addEventListener("abort", abort, { once: true });
-      terminal.abortCleanup = () => signal.removeEventListener("abort", abort);
-    }
-    return terminal;
   };
   return {
     terminals,
@@ -412,6 +404,7 @@ function createShellManager(events: EventBus): ShellManager {
     spawn,
     kill,
     async shutdown() {
+      generation++;
       listeners.clear();
       const tracked = [...terminals.values()];
       for (const terminal of tracked) kill(terminal, false);
@@ -515,7 +508,7 @@ function registerShellTools(pi: ExtensionAPI, shells: ShellManager) {
       }
       const title = params.title.trim().slice(0, 160) || "terminal";
       if (signal?.aborted) throw new Error("Terminal run aborted.");
-      const terminal = await shells.spawn({ command: params.command, title, cwd }, signal);
+      const terminal = await shells.spawn({ command: params.command, title, cwd });
       return {
         content: [
           {

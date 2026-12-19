@@ -53,7 +53,12 @@ import {
   statusCounts,
 } from "../shared/footer-segments.ts";
 import { resolveStandaloneChildProjectTrust } from "../shared/child-session.ts";
-import { MAX_TRACKED, SubagentManager, type SubagentManagerShape } from "./src/manager.ts";
+import {
+  createDefaultSubagentManager,
+  MAX_TRACKED,
+  type SubagentManager,
+  terminalBackendAvailable,
+} from "./src/manager.ts";
 import {
   buildSubagentQuestionMessage,
   buildSubagentResultMessage,
@@ -67,16 +72,17 @@ import {
   SUBAGENT_SPAWN_PROMPT_SNIPPET,
 } from "./src/prompt.ts";
 import { createDeferredResultDelivery } from "./src/result-delivery.ts";
-import { createSubagentRuntime, runTool, type SubagentRuntime, terminalBackendAvailable } from "./src/runtime.ts";
 import { openTakeoverView } from "./src/ui/takeover.ts";
 import type { BackgroundHub } from "./src/hub.ts";
-import { TASK_SECTION_SEPARATOR, type BackgroundTasks, type TaskKind } from "./src/tasks.ts";
+import { TASK_SECTION_SEPARATOR, type BackgroundTasks, type TaskKind, untilAborted } from "./src/tasks.ts";
 
 const SUBAGENT_OUTPUT_MAX_BYTES = 24 * 1024;
 const WAIT_OUTPUT_MAX_BYTES = 48 * 1024;
 const WAIT_PER_AGENT_MAX_BYTES = 16 * 1024;
 const SUBAGENT_STATE_ENTRY = "background-subagent-state";
-const SAVED_SESSIONS_KEY: unique symbol = Symbol.for("pi.background-subagents.saved-sessions");
+const SAVED_SESSIONS_KEY: unique symbol = Symbol.for("pi.background-subagents.saved-sessions.v2");
+/** Where the extension saved subagents across /reload before managers returned promises. */
+const LEGACY_SAVED_SESSIONS_KEY: unique symbol = Symbol.for("pi.background-subagents.saved-sessions");
 const RECONNECT_PROMPT =
   "The parent Pi process interrupted your previous run. Continue the original task from the current session state. Do not repeat work that is already complete.";
 
@@ -92,9 +98,7 @@ interface PersistedRemoval {
 }
 
 interface SavedSession {
-  runtime: SubagentRuntime | undefined;
-  managerPromise: Promise<SubagentManagerShape> | undefined;
-  managerView: SubagentManagerShape["view"] | undefined;
+  manager: SubagentManager | undefined;
   resultDelivery: ReturnType<typeof createDeferredResultDelivery<SubagentSnapshot>>;
   persistedSignatures: Map<string, string>;
 }
@@ -104,8 +108,33 @@ function savedSessionRegistry() {
   return (globals[SAVED_SESSIONS_KEY] ??= new Map());
 }
 
-export function hasLiveSubagentOwner(records: Iterable<PersistedSubagent>): boolean {
-  return [...records].some((record) => record.status === "running" && processIsRunning(record.ownerPid));
+interface LegacySavedSession {
+  readonly runtime?: { dispose(): Promise<void> };
+}
+
+/**
+ * Close subagents that an older version of this extension saved across
+ * /reload, for `sessionId` or for every session. Their manager API is
+ * incompatible with this version.
+ */
+async function disposeLegacySavedSessions(sessionId?: string): Promise<boolean> {
+  const globals = globalThis as typeof globalThis & {
+    [LEGACY_SAVED_SESSIONS_KEY]?: Map<string, LegacySavedSession>;
+  };
+  const legacy = globals[LEGACY_SAVED_SESSIONS_KEY];
+  if (!legacy) return false;
+  const ids = sessionId === undefined ? [...legacy.keys()] : [sessionId];
+  const saved = ids.flatMap((id) => legacy.get(id) ?? []);
+  if (saved.length === 0) return false;
+  for (const id of ids) legacy.delete(id);
+  await Promise.allSettled(saved.map((entry) => entry.runtime?.dispose()));
+  return true;
+}
+
+export function hasLiveSubagentOwner(records: Iterable<PersistedSubagent>, ignorePid?: number): boolean {
+  return [...records].some(
+    (record) => record.status === "running" && record.ownerPid !== ignorePid && processIsRunning(record.ownerPid),
+  );
 }
 
 /**
@@ -216,7 +245,7 @@ export function describeSubagentProgress(snap: SubagentSnapshot) {
 }
 
 /** Deduplicates ids and rejects unknown ones, listing the known ids for recovery. */
-function requireKnownIds(manager: SubagentManagerShape, ids: ReadonlyArray<string>) {
+function requireKnownIds(manager: SubagentManager, ids: ReadonlyArray<string>) {
   const unique = [...new Set(ids)];
   if (unique.length === 0) throw new Error("Provide at least one subagent id.");
   const unknown = unique.filter((id) => !manager.view.get(id));
@@ -248,9 +277,8 @@ function truncatedOutput(snap: SubagentSnapshot, maxBytes = SUBAGENT_OUTPUT_MAX_
 }
 
 interface SubagentController {
-  getRuntime(): SubagentRuntime;
-  getManager(): Promise<SubagentManagerShape>;
-  getView(): SubagentManagerShape["view"] | undefined;
+  getManager(): SubagentManager;
+  getView(): SubagentManager["view"] | undefined;
   consumeResults(ids: string[]): void;
   /** Drop removed subagents' undelivered results and keep them out of session restore. */
   forget(ids: string[]): void;
@@ -260,9 +288,7 @@ interface SubagentController {
 }
 
 function createSubagentController(pi: ExtensionAPI): SubagentController {
-  let runtime: SubagentRuntime | undefined;
-  let managerPromise: Promise<SubagentManagerShape> | undefined;
-  let managerView: SubagentManagerShape["view"] | undefined;
+  let manager: SubagentManager | undefined;
   let sessionContext: ExtensionContext | undefined;
   let sessionId: string | undefined;
   let ui: ExtensionUIContext | undefined;
@@ -272,9 +298,8 @@ function createSubagentController(pi: ExtensionAPI): SubagentController {
   let persistedSignatures = new Map<string, string>();
   const savedSessions = savedSessionRegistry();
 
-  const getRuntime = () => (runtime ??= createSubagentRuntime());
-  const updateStatus = (manager: SubagentManagerShape) => {
-    const subs = manager.view.list();
+  const updateStatus = (connected: SubagentManager) => {
+    const subs = connected.view.list();
     for (const snap of subs) {
       if (!sessionContext || !snap.meta.sessionFilePath) continue;
       const record: PersistedSubagent = {
@@ -338,7 +363,7 @@ function createSubagentController(pi: ExtensionAPI): SubagentController {
   };
   const flushResults = () => {
     for (const snap of resultDelivery.drain()) {
-      const current = managerView?.get(snap.id);
+      const current = manager?.view.get(snap.id);
       if (current && (current.status === "running" || current.status === "paused")) continue;
       deliverResult(snap);
     }
@@ -371,24 +396,19 @@ function createSubagentController(pi: ExtensionAPI): SubagentController {
     resultDelivery.defer({ ...snap, meta: { ...snap.meta } });
     if (sessionContext?.isIdle()) flushResults();
   };
-  const connectManager = (manager: SubagentManagerShape) => {
-    manager.view.setOnSettled(onSettled);
-    manager.view.setOnQuestion(deliverQuestion);
-    managerView = manager.view;
+  const connectManager = (connected: SubagentManager) => {
+    connected.view.setOnSettled(onSettled);
+    connected.view.setOnQuestion(deliverQuestion);
     unsubStatus?.();
-    unsubStatus = manager.view.subscribe(() => updateStatus(manager));
-    updateStatus(manager);
-    return manager;
+    unsubStatus = connected.view.subscribe(() => updateStatus(connected));
+    updateStatus(connected);
+    return connected;
   };
-  const getManager = () => {
-    managerPromise ??= getRuntime().runPromise(SubagentManager).then(connectManager);
-    return managerPromise;
-  };
+  const getManager = () => (manager ??= connectManager(createDefaultSubagentManager()));
 
   return {
-    getRuntime,
     getManager,
-    getView: () => managerView,
+    getView: () => manager?.view,
     consumeResults: (ids) => resultDelivery.consume(ids),
     forget(ids) {
       resultDelivery.consume(ids);
@@ -406,68 +426,66 @@ function createSubagentController(pi: ExtensionAPI): SubagentController {
       const saved = savedSessions.get(sessionId);
       if (saved) {
         savedSessions.delete(sessionId);
-        runtime = saved.runtime;
-        managerPromise = saved.managerPromise;
-        managerView = saved.managerView;
+        manager = saved.manager;
         resultDelivery = saved.resultDelivery;
         persistedSignatures = saved.persistedSignatures;
-        if (managerView && managerPromise) await managerPromise.then(connectManager);
+        if (manager) connectManager(manager);
         return;
       }
+      const disposedLegacy = await disposeLegacySavedSessions(sessionId);
       const { records, highestId } = restorableSubagents(ctx.sessionManager.getBranch());
       if (highestId === 0) return;
-      const manager = await getManager();
-      await runTool(getRuntime(), manager.reserveIds(highestId));
-      if (hasLiveSubagentOwner(records.values())) {
+      const restoring = getManager();
+      restoring.reserveIds(highestId);
+      // Disposing a legacy saved session in this process released its ownership, so do not reset on our own PID.
+      if (hasLiveSubagentOwner(records.values(), disposedLegacy ? process.pid : undefined)) {
         pi.appendEntry(SUBAGENT_STATE_ENTRY, { version: 1, reset: true } satisfies PersistedReset);
         return;
       }
       const tracked = [...records.values()].sort((a, b) => a.createdAt - b.createdAt).slice(-MAX_TRACKED);
       for (const record of tracked) {
-        await runTool(
-          getRuntime(),
-          manager.restore([record], {
+        if (sessionContext !== ctx) return;
+        await restoring.restore([record], {
+          parentCwd: ctx.cwd,
+          projectTrusted: resolveStandaloneChildProjectTrust({
             parentCwd: ctx.cwd,
-            projectTrusted: resolveStandaloneChildProjectTrust({
-              parentCwd: ctx.cwd,
-              childCwd: record.cwd,
-              parentTrusted: ctx.isProjectTrusted(),
-            }),
-            ...(ctx.model ? { inheritedModel: { provider: ctx.model.provider, id: ctx.model.id } } : {}),
-            inheritedThinkingLevel: pi.getThinkingLevel(),
-            modelRegistry: ctx.modelRegistry,
+            childCwd: record.cwd,
+            parentTrusted: ctx.isProjectTrusted(),
           }),
-        );
-        if (record.status === "running" && manager.view.get(record.id))
-          await runTool(getRuntime(), manager.send(record.id, RECONNECT_PROMPT));
+          ...(ctx.model ? { inheritedModel: { provider: ctx.model.provider, id: ctx.model.id } } : {}),
+          inheritedThinkingLevel: pi.getThinkingLevel(),
+          modelRegistry: ctx.modelRegistry,
+        });
+        if (sessionContext !== ctx) return;
+        if (record.status === "running" && restoring.view.get(record.id))
+          await restoring.send(record.id, RECONNECT_PROMPT).catch(() => {});
       }
     },
     async shutdown(preserve) {
       sessionContext = undefined;
       ui = undefined;
-      managerView?.setOnSettled(undefined);
-      managerView?.setOnQuestion(undefined);
+      manager?.view.setOnSettled(undefined);
+      manager?.view.setOnQuestion(undefined);
       unsubStatus?.();
       unsubStatus = undefined;
       registerTransientSegment(pi.events, "subagents", null);
       if (preserve && sessionId) {
-        savedSessions.set(sessionId, { runtime, managerPromise, managerView, resultDelivery, persistedSignatures });
+        savedSessions.set(sessionId, { manager, resultDelivery, persistedSignatures });
       } else {
         resultDelivery.clear();
         if (costKey) registerBackgroundCost(pi.events, costKey, null);
-        await runtime?.dispose();
+        await manager?.dispose();
         for (const [savedId, saved] of savedSessions) {
           saved.resultDelivery.clear();
           registerBackgroundCost(pi.events, `subagents:${savedId}`, null);
-          await saved.runtime?.dispose();
+          await saved.manager?.dispose();
         }
         savedSessions.clear();
+        await disposeLegacySavedSessions();
       }
       sessionId = undefined;
       costKey = undefined;
-      runtime = undefined;
-      managerPromise = undefined;
-      managerView = undefined;
+      manager = undefined;
       resultDelivery = createDeferredResultDelivery<SubagentSnapshot>();
       persistedSignatures = new Map();
     },
@@ -479,7 +497,7 @@ function registerSubagentLifecycle(pi: ExtensionAPI, background: BackgroundHub, 
   pi.on("session_start", (_event, ctx) => {
     // Restoring saved subagents can create and bind several child sessions.
     // Register the provider immediately and restore them after input is live.
-    void controller.start(ctx);
+    controller.start(ctx).catch(() => {});
     unregisterProvider?.();
     unregisterProvider = background.registerProvider("subagents", {
       label: "Subagents",
@@ -502,8 +520,8 @@ function registerSubagentLifecycle(pi: ExtensionAPI, background: BackgroundHub, 
         return controller.getView()?.subscribe(cb) ?? (() => {});
       },
       async openDetail(id, viewContext) {
-        const manager = await controller.getManager();
-        const opened = await runTool(controller.getRuntime(), manager.open(id)).catch((error: Error) => {
+        const manager = controller.getManager();
+        const opened = await manager.open(id).catch((error: Error) => {
           viewContext.ui.notify(error.message, "error");
           return true;
         });
@@ -572,41 +590,38 @@ function registerSpawnTool(pi: ExtensionAPI, controller: SubagentController) {
         });
       },
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-        const manager = await controller.getManager();
+        const manager = controller.getManager();
         const cwd = path.resolve(ctx.cwd, params.working_dir ?? ".");
         if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory())
           throw new Error(`working_dir is not a directory: ${cwd}`);
         const model = params.model.trim();
         if (!model) throw new Error("model is required.");
         const title = params.name.trim().slice(0, 160) || "subagent";
-        const snap = await runTool(
-          controller.getRuntime(),
-          manager.spawn({
-            prompt: params.prompt,
-            title,
-            cwd,
-            model,
-            reasoningEffort: params.reasoning_effort,
-            parent: {
+        const snap = await manager.spawn({
+          prompt: params.prompt,
+          title,
+          cwd,
+          model,
+          reasoningEffort: params.reasoning_effort,
+          parent: {
+            parentCwd: ctx.cwd,
+            projectTrusted: resolveStandaloneChildProjectTrust({
               parentCwd: ctx.cwd,
-              projectTrusted: resolveStandaloneChildProjectTrust({
-                parentCwd: ctx.cwd,
-                childCwd: cwd,
-                parentTrusted: ctx.isProjectTrusted(),
-              }),
-              ...(ctx.model
-                ? {
-                    inheritedModel: {
-                      provider: ctx.model.provider,
-                      id: ctx.model.id,
-                    },
-                  }
-                : {}),
-              inheritedThinkingLevel: pi.getThinkingLevel(),
-              modelRegistry: ctx.modelRegistry,
-            },
-          }),
-        );
+              childCwd: cwd,
+              parentTrusted: ctx.isProjectTrusted(),
+            }),
+            ...(ctx.model
+              ? {
+                  inheritedModel: {
+                    provider: ctx.model.provider,
+                    id: ctx.model.id,
+                  },
+                }
+              : {}),
+            inheritedThinkingLevel: pi.getThinkingLevel(),
+            modelRegistry: ctx.modelRegistry,
+          },
+        });
         return {
           content: [
             {
@@ -631,7 +646,7 @@ function registerSpawnTool(pi: ExtensionAPI, controller: SubagentController) {
   });
 }
 
-function waitResult(manager: SubagentManagerShape, ids: string[]) {
+function waitResult(manager: SubagentManager, ids: string[]) {
   const sections: string[] = [];
   let remainingBytes = WAIT_OUTPUT_MAX_BYTES;
   for (const id of ids) {
@@ -693,11 +708,11 @@ function registerMessageTool(pi: ExtensionAPI, controller: SubagentController) {
       return toolCall(theme, "subagent_message", { primary: args.id, body: args.message });
     },
     async execute(_toolCallId, params) {
-      const manager = await controller.getManager();
+      const manager = controller.getManager();
       const message = params.message.trim();
       if (!message) throw new Error("Provide a non-empty message.");
       requireKnownIds(manager, [params.id]);
-      const result = await runTool(controller.getRuntime(), manager.message(params.id, message));
+      const result = await manager.message(params.id, message);
       const text =
         result.kind === "answered" ? `Answered ${params.id}: ${result.question.text}` : `Sent message to ${params.id}.`;
       return {
@@ -715,8 +730,8 @@ function registerSubagentTasks(tasks: BackgroundTasks, controller: SubagentContr
     has: (id) => controller.getView()?.get(id) !== undefined,
     list: () => (controller.getView()?.list() ?? []).map(describeSubagentProgress),
     async cancel(ids) {
-      const manager = await controller.getManager();
-      const report = await runTool(controller.getRuntime(), manager.cancel(requireKnownIds(manager, ids)));
+      const manager = controller.getManager();
+      const report = await manager.cancel(requireKnownIds(manager, ids));
       return report.map((entry) =>
         entry.cancelled
           ? `Cancelled ${entry.id} "${entry.title}".`
@@ -724,18 +739,14 @@ function registerSubagentTasks(tasks: BackgroundTasks, controller: SubagentContr
       );
     },
     async settle(ids, signal, onProgress) {
-      const manager = await controller.getManager();
+      const manager = controller.getManager();
       const known = requireKnownIds(manager, ids);
-      await runTool(
-        controller.getRuntime(),
-        manager.waitFor(known, (pending) => onProgress?.(`Waiting for ${pending.join(", ")}...`)),
-        { signal, interruptMessage: "Wait aborted. Subagents keep running." },
-      );
+      await manager.waitFor(known, (pending) => onProgress?.(`Waiting for ${pending.join(", ")}...`), signal);
       controller.consumeResults(known);
       return waitResult(manager, known);
     },
     async snapshot(ids) {
-      const manager = await controller.getManager();
+      const manager = controller.getManager();
       const known = requireKnownIds(manager, ids);
       const pending = known.filter((id) => {
         const snap = manager.view.get(id);
@@ -746,15 +757,13 @@ function registerSubagentTasks(tasks: BackgroundTasks, controller: SubagentContr
       return { text: settled.length > 0 ? waitResult(manager, settled) : "", pending };
     },
     async compact(ids, instructions, signal) {
-      const manager = await controller.getManager();
-      const report = await runTool(
-        controller.getRuntime(),
-        manager.compact(requireKnownIds(manager, ids), instructions),
-        {
-          ...(signal === undefined ? {} : { signal }),
-          interruptMessage: "Compaction wait aborted. Subagents may still finish compacting.",
-        },
-      );
+      const manager = controller.getManager();
+      const known = requireKnownIds(manager, ids);
+      const abortMessage = "Compaction wait aborted. Subagents may still finish compacting.";
+      if (signal?.aborted) throw new Error(abortMessage);
+      // Aborting stops only this wait; each subagent stays compacting until its compaction finishes.
+      const compacting = manager.compact(known, instructions);
+      const report = await (signal ? untilAborted(compacting, signal, abortMessage) : compacting);
       return batchText(
         report,
         report.map((entry) =>
@@ -768,8 +777,8 @@ function registerSubagentTasks(tasks: BackgroundTasks, controller: SubagentContr
       );
     },
     async remove(ids) {
-      const manager = await controller.getManager();
-      const report = await runTool(controller.getRuntime(), manager.remove(requireKnownIds(manager, ids)));
+      const manager = controller.getManager();
+      const report = await manager.remove(requireKnownIds(manager, ids));
       controller.forget(report.filter((entry) => entry.errorText === undefined).map((entry) => entry.id));
       return batchText(
         report,

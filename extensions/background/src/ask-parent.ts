@@ -40,6 +40,7 @@ export function createParentQuestions(emit: Emit, extraGuidelines: ReadonlyArray
     },
     async execute(_toolCallId, params, signal) {
       if (closed) throw new Error("The parent session is no longer available.");
+      if (signal?.aborted) throw new Error("Parent question was cancelled.");
       const id = `q-${++counter}`;
       const answer = await new Promise<string>((resolve, reject) => {
         const abort = () => {
@@ -53,10 +54,6 @@ export function createParentQuestions(emit: Emit, extraGuidelines: ReadonlyArray
           reject,
           removeAbortListener: () => signal?.removeEventListener("abort", abort),
         });
-        if (signal?.aborted) {
-          abort();
-          return;
-        }
         emit({ _tag: "QuestionAsked", question: { id, text: params.question } });
       });
       return {

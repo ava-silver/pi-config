@@ -6,12 +6,10 @@
   "scripts": {
     "verify": "bun fmt --check && bun run lint && bun check && bun run test",
     "lint": "bun lint --quiet",
-    "prepare": "effect-tsgo patch",
     "test": "bun test --parallel --only-failures"
   },
   "dependencies": {
     "acorn": "8.19.2",
-    "effect": "4.2.1",
     "js-tiktoken": "^1.0.21",
     "pi-web-access": "0.48.0"
   },
@@ -20,11 +18,9 @@
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-server": "1.1.0",
     "@earendil-works/pi-tui": "1.10.0",
-    "@effect/tsgo": "0.78.0",
     "@oxlint/plugins": "1.97.0",
     "@types/node": "26.6.12",
-    "typebox": "1.4.9",
-    "typescript": "7.0.2"
+    "typebox": "1.4.9"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

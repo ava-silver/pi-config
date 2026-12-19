@@ -74,7 +74,7 @@ export interface CheckResult {
   output: string;
 }
 
-export type WaitOutcome = "met" | "timeout" | "interrupted" | "unrunnable";
+export type WaitOutcome = "met" | "timeout" | "unrunnable";
 
 export interface WaitResult {
   outcome: WaitOutcome;
@@ -89,50 +89,41 @@ export interface WaitOptions {
   /** Matched against check output. Without it, the condition is exit code 0. */
   until?: RegExp | undefined;
   intervalMs: number;
-  /** Stops polling after this long. Omit to wait until the condition is met or `interrupt` fires. */
+  /** Stops polling after this long. Omit to wait until the condition is met or cancelled. */
   timeoutMs?: number | undefined;
   /** Cancels the wait with an error. */
   signal?: AbortSignal | undefined;
   /** When the wait began, if before this call; elapsed time and the timeout count from it. */
   startedAt?: number | undefined;
-  /** Ends the wait early with the `interrupted` outcome. */
-  interrupt: AbortSignal;
   onCheck?: ((result: CheckResult, checks: number) => void) | undefined;
 }
 
-/** Sleep for `ms` (forever when omitted); returns false when `interrupt` fires first and throws when `signal` aborts. */
-async function pause(ms: number | undefined, interrupt: AbortSignal, signal?: AbortSignal): Promise<boolean> {
-  try {
-    const stop = signal ? AbortSignal.any([signal, interrupt]) : interrupt;
-    while (ms === undefined) await delay(MAX_TIMER_MS, undefined, { signal: stop });
-    await delay(ms, undefined, { signal: stop });
-    return true;
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    if (interrupt.aborted) return false;
-    throw error;
-  }
+/** Sleep for `ms` (forever when omitted); throws when `signal` aborts. */
+async function pause(ms: number | undefined, signal?: AbortSignal): Promise<void> {
+  const opts = signal ? { signal } : undefined;
+  while (ms === undefined) await delay(MAX_TIMER_MS, undefined, opts);
+  await delay(ms, undefined, opts);
 }
 
 export async function waitFor(options: WaitOptions): Promise<WaitResult> {
-  const { check, until, intervalMs, timeoutMs, signal, interrupt, onCheck } = options;
+  const { check, until, intervalMs, timeoutMs, signal, onCheck } = options;
+  signal?.throwIfAborted();
   const start = options.startedAt ?? Date.now();
   const elapsedMs = () => Date.now() - start;
   const remaining = () => (timeoutMs === undefined ? Infinity : timeoutMs - elapsedMs());
 
   if (!check) {
-    const finished = await pause(timeoutMs === undefined ? undefined : Math.max(0, remaining()), interrupt, signal);
-    return { outcome: finished ? "met" : "interrupted", checks: 0, elapsedMs: elapsedMs() };
+    await pause(timeoutMs === undefined ? undefined : Math.max(0, remaining()), signal);
+    return { outcome: "met", checks: 0, elapsedMs: elapsedMs() };
   }
 
   let checks = 0;
   let last: CheckResult | undefined;
   for (;;) {
-    if (interrupt.aborted) return { outcome: "interrupted", checks, elapsedMs: elapsedMs(), last };
-    const checkTimeout = AbortSignal.timeout(MAX_CHECK_MS);
-    const result = await check(AbortSignal.any([interrupt, checkTimeout, ...(signal ? [signal] : [])]));
     signal?.throwIfAborted();
-    if (interrupt.aborted) return { outcome: "interrupted", checks, elapsedMs: elapsedMs(), last };
+    const checkTimeout = AbortSignal.timeout(MAX_CHECK_MS);
+    const result = await check(signal ? AbortSignal.any([checkTimeout, signal]) : checkTimeout);
+    signal?.throwIfAborted();
     last = checkTimeout.aborted
       ? { code: CHECK_TIMEOUT_EXIT_CODE, output: `${result.output}\n[check stopped after ${MAX_CHECK_MS / 1_000}s]` }
       : result;
@@ -142,8 +133,7 @@ export async function waitFor(options: WaitOptions): Promise<WaitResult> {
       return { outcome: "met", checks, elapsedMs: elapsedMs(), last };
     if (UNRUNNABLE_EXIT_CODES.has(last.code)) return { outcome: "unrunnable", checks, elapsedMs: elapsedMs(), last };
     if (remaining() <= 0) return { outcome: "timeout", checks, elapsedMs: elapsedMs(), last };
-    if (!(await pause(Math.min(intervalMs, remaining()), interrupt, signal)))
-      return { outcome: "interrupted", checks, elapsedMs: elapsedMs(), last };
+    await pause(Math.min(intervalMs, remaining()), signal);
   }
 }
 
@@ -159,13 +149,10 @@ export function summarize(result: WaitResult): string {
   const elapsed = formatDuration(result.elapsedMs);
   const checks = `${result.checks} check${result.checks === 1 ? "" : "s"}`;
   const headline = !result.last
-    ? result.outcome === "met"
-      ? `Waited ${elapsed}.`
-      : `Stopped waiting after ${elapsed}: a new user message arrived.`
+    ? `Waited ${elapsed}.`
     : {
         met: `Condition met after ${elapsed} (${checks}).`,
         timeout: `Timed out after ${elapsed} (${checks}); the condition was not met.`,
-        interrupted: `Stopped waiting after ${elapsed} (${checks}): a new user message arrived.`,
         unrunnable: `Stopped: the command exited ${result.last.code}, so it was not found or not executable.`,
       }[result.outcome];
   if (!result.last) return headline;
@@ -318,8 +305,6 @@ function planWait(
 interface WaitControl {
   signal?: AbortSignal | undefined;
   startedAt?: number | undefined;
-  /** Ends the wait early with an `interrupted` outcome. */
-  interrupt: AbortSignal;
   onCheck?: ((result: CheckResult, checks: number) => void) | undefined;
   onProgress?: (text: string) => void;
 }
@@ -346,8 +331,8 @@ const commandPlanJob = (plan: WaitPlan, title: string | undefined, command: stri
     command?.slice(0, 60) ||
     (plan.timeoutMs === undefined ? "open-ended wait" : `${formatDuration(plan.timeoutMs)} delay`),
   until: timeoutLabel(plan.timeoutMs),
-  async run({ signal, startedAt, interrupt, onCheck }) {
-    const result = await waitFor({ ...plan, signal, startedAt, interrupt, onCheck });
+  async run({ signal, startedAt, onCheck }) {
+    const result = await waitFor({ ...plan, signal, startedAt, onCheck });
     return {
       text: summarize(result),
       outcome: result.outcome,
@@ -359,21 +344,18 @@ const commandPlanJob = (plan: WaitPlan, title: string | undefined, command: stri
 const tasksJob = (tasks: BackgroundTasks, ids: string[], title: string, timeoutMs: number | undefined): WaitJob => ({
   title,
   until: `${ids.join(", ")} settle; ${timeoutLabel(timeoutMs)}`,
-  async run({ signal, startedAt = Date.now(), interrupt, onProgress }) {
+  async run({ signal, startedAt = Date.now(), onProgress }) {
     const remainingMs = timeoutMs === undefined ? undefined : Math.max(0, timeoutMs - (Date.now() - startedAt));
-    const stop = AbortSignal.any([interrupt, ...(remainingMs === undefined ? [] : [AbortSignal.timeout(remainingMs)])]);
+    const stop = remainingMs === undefined ? new AbortController().signal : AbortSignal.timeout(remainingMs);
     const { text, pending } = await tasks.settle(ids, {
       signal: signal ?? new AbortController().signal,
       stop,
       onProgress,
     });
     if (pending.length === 0) return { text, outcome: "settled", details: { ids } };
-    const headline = interrupt.aborted
-      ? "Stopped waiting: a new user message arrived."
-      : `Timed out after ${formatDuration(timeoutMs ?? 0)}.`;
     return {
-      text: `${headline} Still running (they keep running): ${pending.join(", ")}.${text ? `\n\n${text}` : ""}`,
-      outcome: interrupt.aborted ? "interrupted" : "timeout",
+      text: `Timed out after ${formatDuration(timeoutMs ?? 0)}. Still running (they keep running): ${pending.join(", ")}.${text ? `\n\n${text}` : ""}`,
+      outcome: "timeout",
       details: { ids, pending },
     };
   },
@@ -415,7 +397,6 @@ export function setupWaits(
   options: { backgroundAvailable: boolean },
 ) {
   const shell = createLocalBashOperations();
-  const interrupts = new Set<AbortController>();
   const waits = new Map<string, BackgroundWait>();
   /** Report sections of waits that finished while another wait was awaiting them. */
   const consumed = new Map<string, string>();
@@ -545,10 +526,6 @@ export function setupWaits(
     tipShown = true;
     return { content: [...event.content, { type: "text", text: SLEEP_TIP }] };
   });
-  pi.on("input", (event) => {
-    if (event.streamingBehavior !== "steer") return;
-    for (const controller of interrupts) controller.abort();
-  });
 
   const startBackgroundWait = (
     job: WaitJob,
@@ -586,7 +563,6 @@ export function setupWaits(
       .run({
         signal: wait.controller.signal,
         startedAt: wait.startedAt,
-        interrupt: new AbortController().signal,
         onCheck: (last, checks) => {
           wait.last = last;
           wait.checks = checks;
@@ -609,7 +585,7 @@ export function setupWaits(
     name: "wait",
     label: "Wait",
     description:
-      "Wait without spending model turns. With `command`, run it every `interval_seconds` until it exits 0 (or its output matches `until`). With `ids`, wait until every listed background task settles: a subagent (sa-N) settles or asks you a question, a shell (tr-N) exits, a wait (w-N) finishes; you get each one's result, exit status with an output tail, or summary. With neither, wait for `timeout_seconds`, or with no arguments until the wait is cancelled or, when blocking, a user message arrives. Provide at most one of `command` and `ids`; `until` and `interval_seconds` need `command`. `timeout_seconds` is optional; there is no default timeout. On timeout with `ids`, you get the tasks that settled and a list of those still running, which keep running. By default it blocks until the result is ready (a user message ends it early). With `blocking: false` it returns a wait ID immediately and delivers the result later as a message that starts a new turn; subagents and non-interactive runs always block.",
+      "Wait without spending model turns. With `command`, run it every `interval_seconds` until it exits 0 (or its output matches `until`). With `ids`, wait until every listed background task settles: a subagent (sa-N) settles or asks you a question, a shell (tr-N) exits, a wait (w-N) finishes; you get each one's result, exit status with an output tail, or summary. With neither, wait for `timeout_seconds`, or with no arguments until the wait is cancelled. Provide at most one of `command` and `ids`; `until` and `interval_seconds` need `command`. `timeout_seconds` is optional; there is no default timeout. On timeout with `ids`, you get the tasks that settled and a list of those still running, which keep running. By default it blocks until the result is ready. With `blocking: false` it returns a wait ID immediately and delivers the result later as a message that starts a new turn; subagents and non-interactive runs always block.",
     promptSnippet: "Wait for a delay, a polled shell command, or background tasks (subagents, shells, waits) to settle",
     promptGuidelines: [
       'Use wait instead of `sleep` in bash when waiting on CI, deployments, or other external state; put the status check in `command` so polling costs no model turns. To watch a shell\'s output, poll its log, e.g. `command: "rg -q Listening <log path>"`.',
@@ -625,6 +601,7 @@ export function setupWaits(
         throw new Error(
           'until and interval_seconds apply only with command. To watch a shell\'s output, poll its log: command: "rg -q Listening <log path>".',
         );
+      if (signal?.aborted) throw new Error("Wait aborted.");
       const job = jobFor(tasks, shell, params, ctx.cwd);
 
       if (runsInBackground(ctx, params.blocking)) {
@@ -640,21 +617,14 @@ export function setupWaits(
         };
       }
 
-      const interrupt = new AbortController();
-      interrupts.add(interrupt);
       onUpdate?.({ content: [{ type: "text", text: `Waiting (${job.until})` }], details: undefined });
-      try {
-        const report = await job.run({
-          signal,
-          interrupt: interrupt.signal,
-          onCheck: (last, checks) =>
-            onUpdate?.({ content: [{ type: "text", text: `Check ${checks}: exit ${last.code}` }], details: undefined }),
-          onProgress: (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }),
-        });
-        return { content: [{ type: "text", text: report.text }], details: report.details };
-      } finally {
-        interrupts.delete(interrupt);
-      }
+      const report = await job.run({
+        signal,
+        onCheck: (last, checks) =>
+          onUpdate?.({ content: [{ type: "text", text: `Check ${checks}: exit ${last.code}` }], details: undefined }),
+        onProgress: (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }),
+      });
+      return { content: [{ type: "text", text: report.text }], details: report.details };
     },
   });
 }
