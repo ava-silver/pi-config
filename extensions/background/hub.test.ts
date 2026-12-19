@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BackgroundProvider } from "./src/hub.ts";
-import { BackgroundHub } from "./src/hub.ts";
+import { BackgroundHub, sortItems } from "./src/hub.ts";
 
 function provider(status: "running" | "done" | "error"): BackgroundProvider {
   return {
@@ -57,4 +57,19 @@ test("stale unregister does not remove a replacement provider", () => {
 
   unregisterCurrent();
   assert.equal(hub.hasAnyItems(), false);
+});
+
+test("sorts items in progress first, then failed, then done, newest first", () => {
+  const item = (id: string, status: "running" | "paused" | "done" | "error") => ({
+    id,
+    title: id,
+    status,
+    elapsed: () => "",
+    meta: () => [],
+  });
+  const items = [item("1", "done"), item("2", "error"), item("3", "running"), item("4", "done"), item("5", "running")];
+  assert.deepEqual(
+    sortItems(items).map((i) => i.id),
+    ["5", "3", "2", "4", "1"],
+  );
 });

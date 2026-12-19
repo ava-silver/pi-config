@@ -109,11 +109,17 @@ type FlatRow =
       selIdx: number;
     };
 
+const STATUS_ORDER = { running: 0, paused: 1, error: 2, done: 3 } satisfies Record<BackgroundItem["status"], number>;
+
+/** Newest first within each status: in progress, then failed, then done. */
+export const sortItems = (items: BackgroundItem[]) =>
+  items.toReversed().sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
+
 function buildRows(providers: ReadonlyMap<string, BackgroundProvider>): FlatRow[] {
   const rows: FlatRow[] = [];
   let selIdx = 0;
   for (const [providerId, provider] of providers) {
-    const items = [...provider.list()].reverse();
+    const items = sortItems(provider.list());
     if (items.length === 0) continue;
     const running = items.filter((i) => i.status === "running").length;
     rows.push({ kind: "header", label: provider.label, total: items.length, running });
