@@ -46,15 +46,18 @@ const isCutPoint = (entry: ContextEntry) =>
 
 /**
  * Index of the first entry to keep: the earliest cut point that still leaves at least
- * `keepRecentTokens` after it, so tool results stay with their calls. 0 keeps nothing.
+ * `keepRecentTokens` (at most half of all entries, so short contexts still keep a tail) after it,
+ * so tool results stay with their calls. 0 keeps nothing.
  * A simplified version of Pi's private `findProjectedCutPoint`.
  */
 export function findCutIndex(entries: ContextEntry[], keepRecentTokens: number) {
+  const entryTokens = entries.map((entry) => entry.messages.reduce((sum, message) => sum + estimateTokens(message), 0));
+  const budget = Math.min(keepRecentTokens, entryTokens.reduce((sum, tokens) => sum + tokens, 0) / 2);
   let budgetIndex = entries.length;
   let tailTokens = 0;
-  while (budgetIndex > 0 && tailTokens < keepRecentTokens) {
+  while (budgetIndex > 0 && tailTokens < budget) {
     budgetIndex--;
-    tailTokens += entries[budgetIndex]!.messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+    tailTokens += entryTokens[budgetIndex]!;
   }
   if (budgetIndex === 0) return 0;
   const cutIndex = entries.findIndex((entry, index) => index >= budgetIndex && isCutPoint(entry));

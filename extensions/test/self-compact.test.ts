@@ -142,6 +142,18 @@ test("a compaction keeps the most recent 20k tokens and summarizes the rest", as
   assert.ok(summarizedChars > 800_000 && summarizedChars < 900_000, "only the older entries are summarized");
 });
 
+test("a short context still keeps about half as a tail", async () => {
+  const { callTool, endTurn } = setup();
+  await callTool("c1", 150_000, "handoff text", undefined, "handoff");
+  const result = await endTurn(["c1"], "completed", [
+    userEntry("u1", "ask"),
+    entry("a1", "assistant", 8_000),
+    entry("a2", "assistant", 8_000),
+    entry("a3", "assistant", 8_000),
+  ]);
+  assert.equal(result?.entries?.[0]?.type === "compaction" && result.entries[0].firstKeptEntryId, "a2");
+});
+
 test("an after_reply request compacts when the run settles, not at the end of the turn", async () => {
   const { callTool, endTurn, settle } = setup();
   await callTool("c1", 150_000, undefined, "after_reply");
