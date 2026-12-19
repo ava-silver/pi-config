@@ -4,16 +4,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { type RexRunner, rexHost } from "./src/backends/rex.ts";
 
-interface RexPayload {
-  label: string;
-  window_label: string;
-  window_id: string;
-  before_window_id?: string;
-  block_id: string;
-  anchor_block_id: string;
-  layout: { block: { label: string } };
-}
-
 function fakeRex() {
   const blocks = new Map<string, { placement: "placed" | "detached"; label: string; window_id?: string | undefined }>();
   const windows = [
@@ -22,12 +12,12 @@ function fakeRex() {
   ];
   const calls: string[] = [];
   let counter = 0;
-  const run = (args: readonly string[]) => {
+  const rex: RexRunner = async (args) => {
     if (args[0] === "block") {
       blocks.delete(args[4] ?? "");
       return "";
     }
-    const [method, payload] = [args[4] ?? "", JSON.parse(args[5] ?? "{}") as RexPayload];
+    const [method, payload] = [args[4] ?? "", JSON.parse(args[5] ?? "{}") as Record<string, any>];
     calls.push(method);
     if (method === "session.new_block") {
       const id = `b${++counter}`;
@@ -62,7 +52,6 @@ function fakeRex() {
     if (method === "session.list_clients") return JSON.stringify({ clients: [] });
     return "{}";
   };
-  const rex: RexRunner = (args) => Promise.resolve(run(args));
   blocks.set("parentBlock", { placement: "placed", label: "shell", window_id: "parent" });
   return { rex, blocks, calls, windows };
 }

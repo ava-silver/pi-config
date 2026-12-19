@@ -12,7 +12,7 @@ import { SLEEP_TIP, outputTail, setupWaits, sleepSeconds, summarize, waitFor, ty
 
 const sequence = (results: CheckResult[]) => {
   let calls = 0;
-  return () => Promise.resolve(results[Math.min(calls++, results.length - 1)] as CheckResult);
+  return async () => results[Math.min(calls++, results.length - 1)] as CheckResult;
 };
 
 test("polls until the command exits 0", async () => {
@@ -75,9 +75,9 @@ test("pre-aborted wait does not run checks", async () => {
   cancel.abort();
   await assert.rejects(
     waitFor({
-      check: () => {
+      check: async () => {
         called = true;
-        return Promise.resolve({ code: 0, output: "" });
+        return { code: 0, output: "" };
       },
       intervalMs: 1,
       signal: cancel.signal,
@@ -94,7 +94,7 @@ test("sleepSeconds counts literal sleeps in polling commands", () => {
   assert.equal(sleepSeconds("sleep $DELAY; echo nosleep 600"), 0);
 });
 
-test("the first long bash sleep in a session gets the wait tip", () => {
+test("the first long bash sleep in a session gets the wait tip", async () => {
   const { handlers } = setup();
   const toolResult = (command: string) =>
     handlers.get("tool_result")?.({
@@ -295,9 +295,9 @@ test("a wait on a task that did not survive /reload reports why it stopped", asy
     name: "shell",
     has: (id) => id === "tr-1",
     list: () => [],
-    cancel: () => Promise.resolve([]),
+    cancel: async () => [],
     settle: () => new Promise(() => {}),
-    snapshot: () => Promise.resolve({ text: "", pending: ["tr-1"] }),
+    snapshot: async () => ({ text: "", pending: ["tr-1"] }),
   });
   await before.call("wait", { ids: ["tr-1"], blocking: false }, { hasUI: true });
   before.handlers.get("session_shutdown")?.({ reason: "reload" }, sessionCtx);

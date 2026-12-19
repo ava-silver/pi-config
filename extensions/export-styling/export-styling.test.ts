@@ -3,7 +3,6 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { runInNewContext, Script } from "node:vm";
 import { AgentSession } from "@earendil-works/pi-coding-agent";
 import { PRETTY_EXPORT_JS } from "./client-script.ts";
 import { installExportHtmlHook } from "./compat.ts";
@@ -41,7 +40,7 @@ test("enhanceExportHtml leaves non-Pi HTML untouched", () => {
 });
 
 test("client script parses cleanly as valid JavaScript", () => {
-  assert.doesNotThrow(() => new Script(PRETTY_EXPORT_JS));
+  assert.doesNotThrow(() => new Function(PRETTY_EXPORT_JS));
 });
 
 test("sidebar starts hidden by default and persists explicit toggles", () => {
@@ -93,7 +92,12 @@ test("sidebar starts hidden by default and persists explicit toggles", () => {
       setItem: (key: string, value: string) => storage.set(key, value),
     };
 
-    runInNewContext(PRETTY_EXPORT_JS, { document: fakeDocument, localStorage: fakeStorage, setTimeout: () => 0 });
+    const run = new Function("document", "localStorage", "setTimeout", PRETTY_EXPORT_JS) as (
+      doc: typeof fakeDocument,
+      store: typeof fakeStorage,
+      timer: () => number,
+    ) => void;
+    run(fakeDocument, fakeStorage, () => 0);
 
     const pressS = () => {
       for (const listener of keyListeners) {
@@ -129,9 +133,9 @@ test("installExportHtmlHook wraps and restores AgentSession.prototype.exportToHt
   const root = mkdtempSync(join(tmpdir(), "export-styling-hook-"));
   const outFile = join(root, "session.html");
   const original = AgentSession.prototype.exportToHtml;
-  const stub: typeof original = function () {
+  const stub: typeof original = async function () {
     writeFileSync(outFile, SAMPLE_PI_HTML, "utf8");
-    return Promise.resolve(outFile);
+    return outFile;
   };
   AgentSession.prototype.exportToHtml = stub;
 

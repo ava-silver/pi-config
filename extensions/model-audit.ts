@@ -3,8 +3,6 @@ import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agen
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Type, type Static } from "typebox";
-import Value from "typebox/value";
 import { escapeHtml, openReport } from "./shared/html-report.ts";
 
 const CACHE_DIR = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pi");
@@ -37,13 +35,7 @@ export type FamilyGroup = {
   blockedNewer: AuditedModel[];
 };
 
-const CacheEntrySchema = Type.Object({
-  ok: Type.Boolean(),
-  error: Type.Optional(Type.String()),
-  checkedAt: Type.Number(),
-});
-type CacheEntry = Static<typeof CacheEntrySchema>;
-const CacheSchema = Type.Record(Type.String(), Type.Unknown());
+type CacheEntry = { ok: boolean; error?: string; checkedAt: number };
 
 // --- Model family grouping ---------------------------------------------------
 
@@ -306,10 +298,8 @@ async function mapPool<T, R>(items: T[], size: number, fn: (item: T) => Promise<
 async function readCache(): Promise<Record<string, CacheEntry>> {
   try {
     const parsed: unknown = JSON.parse(await readFile(CACHE_FILE, "utf8"));
-    if (!Value.Check(CacheSchema, parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed).filter((pair): pair is [string, CacheEntry] => Value.Check(CacheEntrySchema, pair[1])),
-    );
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    return parsed as Record<string, CacheEntry>;
   } catch {
     return {};
   }

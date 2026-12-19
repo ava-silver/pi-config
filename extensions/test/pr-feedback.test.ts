@@ -4,11 +4,11 @@ import { GH_TIMEOUT_MS, ghTimeout, graphqlArgs, paginateConnection, resolvedComm
 
 test("paginateConnection collects every cursor page", async () => {
   const cursors: Array<string | null> = [];
-  const nodes = await paginateConnection((after) => {
+  const nodes = await paginateConnection(async (after) => {
     cursors.push(after);
-    if (after === null) return Promise.resolve({ nodes: [1, 2], pageInfo: { hasNextPage: true, endCursor: "first" } });
-    if (after === "first") return Promise.resolve({ nodes: [3], pageInfo: { hasNextPage: true, endCursor: "second" } });
-    return Promise.resolve({ nodes: [4], pageInfo: { hasNextPage: false, endCursor: null } });
+    if (after === null) return { nodes: [1, 2], pageInfo: { hasNextPage: true, endCursor: "first" } };
+    if (after === "first") return { nodes: [3], pageInfo: { hasNextPage: true, endCursor: "second" } };
+    return { nodes: [4], pageInfo: { hasNextPage: false, endCursor: null } };
   });
 
   assert.deepEqual(nodes, [1, 2, 3, 4]);

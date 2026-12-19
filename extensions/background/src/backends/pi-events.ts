@@ -5,9 +5,7 @@
  */
 
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
-import { isRecord } from "../../../shared/guards.ts";
 import type { SubagentEvent, TranscriptPart } from "../domain.ts";
-import { isString } from "../guards.ts";
 
 export type Emit = (event: SubagentEvent) => void;
 
@@ -69,7 +67,8 @@ const TOOL_SUMMARY_KEY = {
  * found, then raw JSON.
  */
 export function toolCallPreview(toolName: string, args: unknown): string | undefined {
-  if (!isRecord(args)) return safeJson(args);
+  if (!args || typeof args !== "object") return safeJson(args);
+  const obj = args as Record<string, unknown>;
 
   const key = Object.hasOwn(TOOL_SUMMARY_KEY, toolName)
     ? TOOL_SUMMARY_KEY[toolName as keyof typeof TOOL_SUMMARY_KEY]
@@ -77,19 +76,19 @@ export function toolCallPreview(toolName: string, args: unknown): string | undef
 
   if (key === null) return undefined; // known, no meaningful args to show
 
-  const target = key !== undefined ? args[key] : undefined;
-  if (isString(target)) {
+  const target = key !== undefined ? obj[key] : undefined;
+  if (typeof target === "string") {
     const first = target.split("\n")[0]?.trim() ?? "";
     return first.slice(0, 300) || undefined;
   }
   if (Array.isArray(target)) {
-    const items = target.filter(isString);
+    const items = (target as unknown[]).filter((v): v is string => typeof v === "string");
     return items.join(", ").slice(0, 300) || undefined;
   }
 
   // Unknown tool: use the first non-empty string value as a best-effort preview.
-  for (const val of Object.values(args)) {
-    if (isString(val) && val.trim()) {
+  for (const val of Object.values(obj)) {
+    if (typeof val === "string" && val.trim()) {
       return (val.split("\n")[0] ?? "").trim().slice(0, 300);
     }
   }
@@ -99,16 +98,20 @@ export function toolCallPreview(toolName: string, args: unknown): string | undef
 
 /** First non-empty line of a tool result-ish value (v1 liveToolPreview). */
 export function toolPreview(value: unknown): string | undefined {
-  if (isString(value)) {
+  if (typeof value === "string") {
     return value
       .split("\n")
       .find((line) => line.trim())
       ?.trim();
   }
-  if (!isRecord(value) || !Array.isArray(value.content)) return undefined;
-  for (const part of value.content) {
-    if (!isRecord(part) || part.type !== "text" || !isString(part.text)) continue;
-    const firstLine = part.text.split("\n").find((line) => line.trim());
+  if (!value || typeof value !== "object") return undefined;
+  const content = (value as { content?: unknown }).content;
+  if (!Array.isArray(content)) return undefined;
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    const record = part as { type?: unknown; text?: unknown };
+    if (record.type !== "text" || typeof record.text !== "string") continue;
+    const firstLine = record.text.split("\n").find((line) => line.trim());
     if (firstLine) return firstLine.trim();
   }
   return undefined;
@@ -139,10 +142,14 @@ export function assistantParts(msg: AssistantMessage): TranscriptPart[] {
 }
 
 export function userText(msg: Message): string {
-  const { content } = msg;
-  if (isString(content)) return content;
+  const content = (msg as { content: unknown }).content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
   return content
-    .filter((part) => part.type === "text")
+    .filter(
+      (part): part is { type: "text"; text: string } =>
+        !!part && typeof part === "object" && (part as { type?: unknown }).type === "text",
+    )
     .map((part) => part.text)
     .join("\n");
 }
@@ -163,7 +170,7 @@ export function translateActivity(event: ActivityEvent, emit: Emit) {
   switch (event.type) {
     case "message_update": {
       const { type, delta } = event.assistantMessageEvent;
-      if ((type === "text_delta" || type === "thinking_delta") && delta !== undefined)
+      if ((type === "text_delta" || type === "thinking_delta") && typeof delta === "string")
         emit({ _tag: "AssistantDelta", kind: type === "text_delta" ? "text" : "thinking", delta });
       break;
     }

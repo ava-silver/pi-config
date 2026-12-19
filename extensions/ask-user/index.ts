@@ -10,7 +10,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Editor, type EditorTheme, Key, matchesKey, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
-import { isString } from "../shared/guards.ts";
 import {
   ASK_USER_PARAMETER_DESCRIPTIONS,
   ASK_USER_PROMPT_GUIDELINES,
@@ -338,7 +337,7 @@ export default function askUser(pi: ExtensionAPI) {
 
     renderCall(args, theme, _context) {
       let text = theme.fg("toolTitle", theme.bold("ask_user "));
-      text += theme.fg("muted", isString(args.question) ? args.question : "");
+      text += theme.fg("muted", typeof args.question === "string" ? args.question : "");
       const opts = Array.isArray(args.options) ? (args.options as DisplayOption[]) : [];
       if (opts.length > 0) {
         const numbered = opts.map((o, i) => `${i + 1}. ${o.label}`);

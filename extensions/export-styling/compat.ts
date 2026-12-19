@@ -5,8 +5,6 @@ export type ExportHtmlHookOptions = {
   transformFile?: (filePath: string) => Promise<string>;
 };
 
-const isFunction = (value: unknown): value is (...args: never[]) => void => typeof value === "function";
-
 /**
  * Wraps `AgentSession.prototype.exportToHtml` so Pi's built-in `/export` and `/share`
  * commands automatically apply our HTML styling. Returns a cleanup function that restores
@@ -14,10 +12,10 @@ const isFunction = (value: unknown): value is (...args: never[]) => void => type
  */
 export function installExportHtmlHook(options: ExportHtmlHookOptions = {}): () => void {
   const transformFile = options.transformFile ?? enhanceExportHtmlFile;
-  // Declared as a property so the original is read unbound; the wrapper rebinds it with `.call(this, ...)`.
-  const prototype: { exportToHtml: AgentSession["exportToHtml"] } = AgentSession.prototype;
+  const prototype = AgentSession.prototype;
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- bound via .call(this, ...) inside the wrapper
   const original = prototype.exportToHtml;
-  if (!isFunction(original)) {
+  if (typeof original !== "function") {
     throw new Error("The installed Pi runtime does not expose AgentSession.prototype.exportToHtml.");
   }
 
@@ -30,6 +28,7 @@ export function installExportHtmlHook(options: ExportHtmlHookOptions = {}): () =
   prototype.exportToHtml = wrapped;
 
   return () => {
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- identity check against our own wrapper
     if (prototype.exportToHtml === wrapped) {
       prototype.exportToHtml = original;
     }

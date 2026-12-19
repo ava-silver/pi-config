@@ -45,14 +45,14 @@ for (const scanExitCode of [200, 205]) {
         if (name === "session_start") sessionStart = handler;
       },
       registerCommand() {},
-      exec(command: string, args: string[]) {
+      async exec(command: string, args: string[]) {
         commands.push([command, ...args].join(" "));
-        if (args[0] === "--version") return Promise.resolve({ code: 0, stdout: "kingfisher", stderr: "" });
-        return Promise.resolve({
+        if (args[0] === "--version") return { code: 0, stdout: "kingfisher", stderr: "" };
+        return {
           code: scanExitCode,
           stdout: `${sarif}\n`,
           stderr: "",
-        });
+        };
       },
     };
     extension(pi as never);
@@ -122,9 +122,9 @@ test("redacts the escape starter when the match begins inside an escape sequence
       if (name === "session_start") sessionStart = handler;
     },
     registerCommand() {},
-    exec(_command: string, args: string[]) {
-      if (args[0] === "--version") return Promise.resolve({ code: 0, stdout: "kingfisher", stderr: "" });
-      return Promise.resolve({ code: 200, stdout: sarif, stderr: "" });
+    async exec(_command: string, args: string[]) {
+      if (args[0] === "--version") return { code: 0, stdout: "kingfisher", stderr: "" };
+      return { code: 200, stdout: sarif, stderr: "" };
     },
   };
   extension(pi as never);
@@ -182,9 +182,9 @@ test("uses Kingfisher's snippet when its range includes an escaped quote", async
       if (name === "session_start") sessionStart = handler;
     },
     registerCommand() {},
-    exec(_command: string, args: string[]) {
-      if (args[0] === "--version") return Promise.resolve({ code: 0, stdout: "kingfisher", stderr: "" });
-      return Promise.resolve({ code: 200, stdout: sarif, stderr: "" });
+    async exec(_command: string, args: string[]) {
+      if (args[0] === "--version") return { code: 0, stdout: "kingfisher", stderr: "" };
+      return { code: 200, stdout: sarif, stderr: "" };
     },
   };
   extension(pi as never);

@@ -8,7 +8,6 @@ import {
 import { Box, type Component, Container, Text } from "@earendil-works/pi-tui";
 
 import { COMPACT_ROW, type CompactRowMarker } from "./shared/compact-row.ts";
-import { isRecord, isString } from "./shared/guards.ts";
 import { toolCall } from "./shared/tool-call.ts";
 
 const COMPACT_CALL_LINES = 3;
@@ -26,11 +25,7 @@ type RowState = {
   compact?: boolean;
 };
 
-type StateHolder = Record<string, RowState | undefined>;
-// `context.state` is the renderer state object Pi passes untyped; this extension owns STATE_KEY in it.
-const isStateHolder = (state: unknown): state is StateHolder => isRecord(state);
-
-const rowState = ({ state }: RenderContext): RowState => (isStateHolder(state) ? (state[STATE_KEY] ??= {}) : {});
+const rowState = (context: RenderContext): RowState => (context.state[STATE_KEY] ??= {});
 
 const lines = (render: (width: number) => string[]): Component => ({
   render,
@@ -40,7 +35,7 @@ const lines = (render: (width: number) => string[]): Component => ({
 const blank = lines(() => [""]);
 
 const displayPath = (path: unknown, cwd: string) => {
-  if (!isString(path)) return "";
+  if (typeof path !== "string") return "";
   const home = process.env.HOME;
   if (path.startsWith(`${cwd}/`)) return path.slice(cwd.length + 1);
   return home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
@@ -56,7 +51,7 @@ const summary = (toolName: string, context: RenderContext, theme: Theme) => {
   const args: { file_path?: unknown; path?: unknown; edits?: unknown; oldText?: unknown; content?: unknown } =
     context.args ?? {};
   const edits = Array.isArray(args.edits) ? args.edits.length : args.oldText === undefined ? 0 : 1;
-  const lines = isString(args.content) ? args.content.split("\n").length : 0;
+  const lines = typeof args.content === "string" ? args.content.split("\n").length : 0;
   return toolCall(theme, toolName, {
     primary: displayPath(args.file_path ?? args.path, context.cwd),
     details: [toolName === "edit" ? edits > 0 && plural(edits, "edit") : lines > 0 && plural(lines, "line")],

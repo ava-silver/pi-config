@@ -58,7 +58,9 @@ test("the guard wraps each definition once and can discover later tools", () => 
     label: name,
     description: name,
     parameters: Type.Object({}),
-    execute: () => Promise.resolve({ content: [{ type: "text", text: "done" }], details: {} }),
+    async execute() {
+      return { content: [{ type: "text", text: "done" }], details: {} };
+    },
   });
   const first = createDefinition("first");
   definitions.set(first.name, first);
@@ -89,7 +91,7 @@ test("successful and terminating tool results pass through unchanged", async () 
     terminate: true,
   };
 
-  assert.equal(await runWithToolCallTimeout("structured_output", 10, undefined, () => Promise.resolve(result)), result);
+  assert.equal(await runWithToolCallTimeout("structured_output", 10, undefined, async () => result), result);
 });
 
 test("the timeout is fresh for each tool call, not shared across calls", async () => {

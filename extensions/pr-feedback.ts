@@ -8,7 +8,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { mapWithConcurrency } from "./shared/concurrency.ts";
-import { isFiniteNumber } from "./shared/guards.ts";
 import { registerTransientSegment } from "./shared/footer-segments.ts";
 
 function buildPrompt(repo: string, pr: string, feedback: Feedback): string {
@@ -114,7 +113,7 @@ export function resolvedCommentIds(threads: Array<{ isResolved: boolean; comment
 export function graphqlArgs(query: string, variables: Record<string, string | number>): string[] {
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [name, value] of Object.entries(variables)) {
-    args.push(isFiniteNumber(value) ? "-F" : "-f", `${name}=${value}`);
+    args.push(typeof value === "number" ? "-F" : "-f", `${name}=${value}`);
   }
   return args;
 }

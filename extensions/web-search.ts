@@ -39,22 +39,16 @@ interface WebAccessModules {
   storeFetchedContentResult: (id: string, data: Record<string, unknown>) => Record<string, unknown>;
 }
 
-const importWebAccess = <T>(file: string): Promise<T> =>
-  import(new URL(`./node_modules/pi-web-access/${file}`, import.meta.url).href) as Promise<T>;
-
 let webAccessModules: Promise<WebAccessModules> | null = null;
 function getWebAccess(): Promise<WebAccessModules> {
   if (!webAccessModules) {
     // Jiti mis-binds transitive Node built-in imports when these TypeScript modules load concurrently.
     webAccessModules = (async () => {
-      const indexModule = await importWebAccess<{ default: WebAccessModules["register"] }>("index.ts");
+      const indexModule = await import(new URL("./node_modules/pi-web-access/index.ts", import.meta.url).href);
       // gemini-search.ts is the multi-provider search router (named after Gemini, its original backend)
-      const searchModule = await importWebAccess<Pick<WebAccessModules, "search">>("gemini-search.ts");
-      const extractModule = await importWebAccess<Pick<WebAccessModules, "fetchAllContent">>("extract.ts");
-      const storageModule =
-        await importWebAccess<Pick<WebAccessModules, "generateId" | "storeResult" | "storeFetchedContentResult">>(
-          "storage.ts",
-        );
+      const searchModule = await import(new URL("./node_modules/pi-web-access/gemini-search.ts", import.meta.url).href);
+      const extractModule = await import(new URL("./node_modules/pi-web-access/extract.ts", import.meta.url).href);
+      const storageModule = await import(new URL("./node_modules/pi-web-access/storage.ts", import.meta.url).href);
       return {
         register: indexModule.default,
         search: searchModule.search,
@@ -111,7 +105,7 @@ export const hasWebAccessCalls = (entries: SessionEntry[]): boolean =>
       entry.type === "message" && entry.message.role === "toolResult" && WEB_ACCESS_TOOLS.has(entry.message.toolName),
   );
 
-export default function webSearch(pi: ExtensionAPI): void {
+export default async function webSearch(pi: ExtensionAPI) {
   // Load pi-web-access in the background; don't block startup on it.
   // Register its extra tools (source_check, fetch_content, etc.) just before the first agent turn.
   let webAccessRegistered = false;

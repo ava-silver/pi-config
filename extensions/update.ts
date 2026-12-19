@@ -26,7 +26,7 @@ const TIMEOUT_MS = 10 * 60 * 1_000;
 export default function updateExtension(pi: ExtensionAPI): void {
   pi.registerCommand("update", {
     description: "Update extensions in the background: format, check, upgrade, smoke test",
-    handler: (_args, ctx) => {
+    handler: async (_args, ctx) => {
       const stateDir = join(getAgentDir(), "update");
       mkdirSync(stateDir, { recursive: true });
 
@@ -210,7 +210,6 @@ fi
       }, 1_000);
 
       timer.unref();
-      return Promise.resolve();
     },
   });
 }

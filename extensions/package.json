@@ -4,7 +4,8 @@
   "description": "Local Pi extensions",
   "type": "module",
   "scripts": {
-    "verify": "bun fmt --check && bun lint && bun check && bun run test",
+    "verify": "bun fmt --check && bun run lint && bun check && bun run test",
+    "lint": "bun lint --quiet",
     "test": "bun test --parallel --only-failures"
   },
   "dependencies": {

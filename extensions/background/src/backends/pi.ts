@@ -11,7 +11,7 @@
  *   session_shutdown hook and disposes the session.
  */
 
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createParentQuestions } from "../ask-parent.ts";
@@ -47,7 +47,7 @@ function lastAssistantMessage(session: AgentSession): AssistantMessage | undefin
 
 interface ChildSessionSetup {
   task: SpawnTask;
-  model: Model<Api> | undefined;
+  model: Model<any> | undefined;
   thinkingLevel: ThinkingLevel | undefined;
   askParentTool: ParentQuestions["tool"];
   sessionFilePath?: string;
@@ -100,7 +100,7 @@ interface SessionControlSetup {
 
 function createSessionControl(setup: SessionControlSetup): SessionControl {
   const { session, registry, state, emit, toolTimeout } = setup;
-  const activeModel = (): Model<Api> | undefined => {
+  const activeModel = (): Model<any> | undefined => {
     const sessionModel = session.model;
     const last = lastAssistantMessage(session);
     if (!last || (sessionModel && (last.provider !== sessionModel.provider || last.model !== sessionModel.id)))
@@ -121,7 +121,7 @@ function createSessionControl(setup: SessionControlSetup): SessionControl {
     const contextWindow = activeModel()?.contextWindow ?? usage?.contextWindow;
     emit({
       _tag: "UsageChanged",
-      ...(tokens == null ? {} : { tokens }),
+      ...(typeof tokens === "number" ? { tokens } : {}),
       ...(contextWindow === undefined ? {} : { contextWindow }),
       cost: sessionCost(session.sessionManager.getEntries()),
     });
@@ -225,9 +225,7 @@ async function closePiSession(setup: CloseSetup) {
   setup.unsubscribe();
   try {
     setup.session.clearQueue();
-  } catch {
-    // The queue may already be torn down; closing proceeds regardless.
-  }
+  } catch {}
   await waitForChildSessionOperation(setup.session.abort(), 5_000);
   await shutdownAndDisposeChildSession(setup.session);
 }
@@ -236,9 +234,7 @@ async function interruptPiSession(session: AgentSession, state: PiSessionState, 
   if (state.closed) return;
   try {
     session.clearQueue();
-  } catch {
-    // The queue may already be torn down; abort below still runs.
-  }
+  } catch {}
   await session.abort().catch(() => undefined);
   while (!state.closed && session.isStreaming) await new Promise((resolve) => setTimeout(resolve, 50));
   if (!state.closed && !state.settled) {
@@ -264,7 +260,7 @@ async function makePiSession(task: SpawnTask, onEvent: EventSink, sessionFilePat
   const registry = task.parent.modelRegistry;
   if (!registry) throw new Error("pi backend requires the parent session's model registry.");
   // A resumed session keeps the model and thinking level its file records.
-  let model: Model<Api> | undefined;
+  let model: Model<any> | undefined;
   try {
     model = sessionFilePath ? undefined : resolveChildModel(registry, task.model, task.parent.inheritedModel);
   } catch (error) {
@@ -291,9 +287,7 @@ async function makePiSession(task: SpawnTask, onEvent: EventSink, sessionFilePat
   const unsubscribe = session.subscribe((event) => control.handleEvent(event));
   try {
     session.sessionManager.appendSessionInfo(`subagent: ${task.title}`);
-  } catch {
-    // The session name is cosmetic; the run proceeds without it.
-  }
+  } catch {}
   emit({ _tag: "MetaChanged", meta: control.currentMeta() });
   if (sessionFilePath) {
     replayTranscript(session.messages, emit);
@@ -310,10 +304,9 @@ async function makePiSession(task: SpawnTask, onEvent: EventSink, sessionFilePat
         throw new Error(boundedError(error), { cause: error });
       }
     },
-    answer: (questionId, text) =>
-      questions.answer(questionId, text)
-        ? Promise.resolve()
-        : Promise.reject(new Error(`Question "${questionId}" is no longer pending.`)),
+    async answer(questionId, text) {
+      if (!questions.answer(questionId, text)) throw new Error(`Question "${questionId}" is no longer pending.`);
+    },
     async compact(instructions) {
       if (state.closed) throw new Error("Subagent session is closed.");
       return compactPiSession(session, control, instructions);

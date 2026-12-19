@@ -62,7 +62,7 @@ ${COMMON}`;
 export default function (pi: ExtensionAPI): void {
   pi.registerCommand("yeet", {
     description: "Stage, commit, and push the current repo changes (git-workflow skill)",
-    handler: (args, ctx) => {
+    handler: async (args, ctx) => {
       let base: string;
       try {
         const branch = git(ctx.cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
@@ -70,7 +70,7 @@ export default function (pi: ExtensionAPI): void {
         base = branch === main ? mainBranchPrompt(branch) : featureBranchPrompt(branch);
       } catch {
         ctx.ui.notify("/yeet: not a git repo (or git failed)", "error");
-        return Promise.resolve();
+        return;
       }
 
       const prompt = args?.trim() ? `${base}\n\nAdditional instructions from the user:\n${args.trim()}` : base;
@@ -81,7 +81,6 @@ export default function (pi: ExtensionAPI): void {
         pi.sendUserMessage(prompt, { deliverAs: "followUp" });
         ctx.ui.notify("Queued /yeet as a follow-up", "info");
       }
-      return Promise.resolve();
     },
   });
 }

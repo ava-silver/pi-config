@@ -322,8 +322,8 @@ const KNOWN = [...new Set([...Object.values(TONE_WORDS).flat(), ...PILL_ICONS.ke
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const HEADING = /^( {0,3})(#{1,6})(\s+)(.+)$/;
-const PILL = /\[\[([^[\]\n]{1,32})\]\]/g;
-const INLINE = /(\\*)(\*\*|__)|\[\[([^[\]\n]{1,32})\]\]/g;
+const PILL = /\[\[([^\[\]\n]{1,32})\]\]/g;
+const INLINE = /(\\*)(\*\*|__)|\[\[([^\[\]\n]{1,32})\]\]/g;
 const LEAD_LABEL = /^(\s*(?:[-*+]|\d+\.)?\s*(?:[├└]──\s*)?\*\*)([^*`\n]{1,32})(\*\*)/;
 
 function splitLabel(label: string) {
@@ -377,7 +377,7 @@ function colorMarks(text: string, palette: Palette, reopen: string): string {
 }
 
 function decorateHeadingTitle(title: string, depth: number, palette: Palette): string {
-  const base = title.replace(/(?:\s*\[\[[^[\]\n]{1,32}\]\])+$/, "");
+  const base = title.replace(/(?:\s*\[\[[^\[\]\n]{1,32}\]\])+$/, "");
   const labeled = withLabelIcon(base) + title.slice(base.length);
   const reopen = `${palette.heading ?? ""}\x1b[1m${depth === 1 ? "\x1b[4m" : ""}`;
   // `\x1b[24;39m` disables H1 underline inside the pill without matching chalk.underline's literal `\x1b[24m` hook.

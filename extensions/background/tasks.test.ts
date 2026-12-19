@@ -153,15 +153,17 @@ test("settling aborts sibling kinds when one kind rejects", async () => {
     name: "fail",
     has: (id) => id.startsWith("f-"),
     list: () => [],
-    cancel: () => Promise.resolve([]),
-    settle: () => Promise.reject(new Error("boom")),
-    snapshot: () => Promise.resolve({ text: "", pending: [] }),
+    cancel: async () => [],
+    settle: async () => {
+      throw new Error("boom");
+    },
+    snapshot: async () => ({ text: "", pending: [] }),
   });
   tasks.register("slow", {
     name: "slow",
     has: (id) => id.startsWith("s-"),
     list: () => [],
-    cancel: () => Promise.resolve([]),
+    cancel: async () => [],
     settle: (_ids, signal) =>
       new Promise((_resolve, reject) =>
         signal.addEventListener("abort", () => {
@@ -169,7 +171,7 @@ test("settling aborts sibling kinds when one kind rejects", async () => {
           reject(new Error("aborted"));
         }),
       ),
-    snapshot: () => Promise.resolve({ text: "", pending: [] }),
+    snapshot: async () => ({ text: "", pending: [] }),
   });
   await assert.rejects(
     tasks.settle(["f-1", "s-1"], {
@@ -187,12 +189,12 @@ test("settling keeps results that a stopped kind already consumed", async () => 
     name,
     has: (id) => id.startsWith(name),
     list: () => [],
-    cancel: () => Promise.resolve([]),
+    cancel: async () => [],
     settle: (ids, signal) =>
       settles
         ? Promise.resolve(`${ids[0]} done`)
         : new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))),
-    snapshot: (ids) => Promise.resolve({ text: `${ids[0]} partial`, pending: [`${ids[0]}-late`] }),
+    snapshot: async (ids) => ({ text: `${ids[0]} partial`, pending: [`${ids[0]}-late`] }),
   });
   tasks.register("a", kind("a", true));
   tasks.register("b", kind("b", false));

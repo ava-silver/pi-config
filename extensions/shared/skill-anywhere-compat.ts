@@ -2,12 +2,10 @@ import { Editor } from "@earendil-works/pi-tui";
 
 type CompatibleEditorPrototype = {
   __skillAnywherePatched?: boolean;
-  setAutocompleteTriggerCharacters: (chars: string[]) => void;
+  setAutocompleteTriggerCharacters(chars: string[]): void;
   autocompleteTriggerCharacters: string[];
   autocompleteTriggerPattern: RegExp;
 };
-
-const isFunction = (value: unknown): value is (...args: never[]) => void => typeof value === "function";
 
 /** Add `/` to Pi's private editor trigger list until the public API handles mid-line triggers. */
 export function installMidLineSlashTrigger(): void {
@@ -18,8 +16,9 @@ export function installMidLineSlashTrigger(): void {
   if (prototype.__skillAnywherePatched) return;
 
   // The wrapper invokes this private method with the active editor receiver.
+  // eslint-disable-next-line @typescript-eslint/unbound-method
   const setTriggers = prototype.setAutocompleteTriggerCharacters;
-  if (!isFunction(setTriggers)) {
+  if (typeof setTriggers !== "function") {
     throw new Error("The installed Pi TUI does not support the skill-anywhere editor compatibility patch.");
   }
 

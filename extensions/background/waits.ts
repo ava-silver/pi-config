@@ -20,7 +20,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Type, type Static } from "typebox";
 import { registerTransientSegment } from "../shared/footer-segments.ts";
 import { toolCall } from "../shared/tool-call.ts";
-import { isString } from "./src/guards.ts";
 import type { BackgroundHub } from "./src/hub.ts";
 import { TASK_SECTION_SEPARATOR, untilAborted, type BackgroundTasks, type TaskKind } from "./src/tasks.ts";
 
@@ -433,15 +432,14 @@ export function setupWaits(
         (wait) =>
           `${wait.id} [running] "${wait.title}" (${formatElapsed(Date.now() - wait.startedAt)}${wait.last ? `, check ${wait.checks}: exit ${wait.last.code}` : ""})`,
       ),
-    cancel: (ids) =>
-      Promise.resolve(
-        ids.map((id) => {
-          const wait = cancel(id);
-          return wait ? `Cancelled ${id} "${wait.title}".` : `${id} already finished.`;
-        }),
-      ),
+    async cancel(ids) {
+      return ids.map((id) => {
+        const wait = cancel(id);
+        return wait ? `Cancelled ${id} "${wait.title}".` : `${id} already finished.`;
+      });
+    },
     // A wait that finished while awaited delivers no message of its own, so report it here.
-    snapshot(ids) {
+    async snapshot(ids) {
       const pending = ids.filter((id) => waits.has(id));
       const finished = ids
         .filter((id) => !pending.includes(id))
@@ -450,7 +448,7 @@ export function setupWaits(
           consumed.delete(id);
           return section;
         });
-      return Promise.resolve({ text: finished.join(TASK_SECTION_SEPARATOR), pending });
+      return { text: finished.join(TASK_SECTION_SEPARATOR), pending };
     },
     async settle(ids, signal) {
       const tracked = ids.flatMap((id) => waits.get(id) ?? []);
@@ -499,12 +497,11 @@ export function setupWaits(
         listeners.add(cb);
         return () => listeners.delete(cb);
       },
-      openDetail(id, ctx) {
+      async openDetail(id, ctx) {
         const wait = waits.get(id);
-        if (!wait) return Promise.resolve();
+        if (!wait) return;
         const last = wait.last ? `check ${wait.checks}, exit ${wait.last.code}` : "no checks yet";
         ctx.ui.notify(`${wait.id} "${wait.title}": ${last}`, "info");
-        return Promise.resolve();
       },
       kill: (id) => {
         cancel(id);
@@ -525,7 +522,7 @@ export function setupWaits(
   pi.on("tool_result", (event) => {
     if (tipShown || !isBashToolResult(event)) return;
     const { command } = event.input;
-    if (!isString(command) || sleepSeconds(command) < TIP_MIN_SLEEP_SECONDS) return;
+    if (typeof command !== "string" || sleepSeconds(command) < TIP_MIN_SLEEP_SECONDS) return;
     tipShown = true;
     return { content: [...event.content, { type: "text", text: SLEEP_TIP }] };
   });

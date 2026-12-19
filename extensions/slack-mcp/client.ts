@@ -1,14 +1,10 @@
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
-import Value from "typebox/value";
 
 import { refreshCredentials, withDeadline } from "./auth.ts";
 import { readCredentials } from "./credentials.ts";
 
 const MCP_URL = "https://mcp.slack.com/mcp";
 const REQUEST_TIMEOUT_MS = 60_000;
-const ContentList = Type.Array(Type.Unknown());
-const TextItem = Type.Object({ text: Type.String() });
 const AUTH_REQUIRED = "Slack authentication required. Ask the user to run /slack-auth.";
 
 export class SlackAuthRequiredError extends Error {
@@ -74,8 +70,15 @@ function parseResponse(body: string): JsonRpcResponse {
 }
 
 function formatContent(content: unknown): string {
-  if (!Value.Check(ContentList, content)) return JSON.stringify(content);
-  return content.map((item) => (Value.Check(TextItem, item) ? item.text : JSON.stringify(item))).join("\n");
+  if (!Array.isArray(content)) return JSON.stringify(content);
+  return content
+    .map((item) => {
+      if (typeof item === "object" && item !== null && "text" in item && typeof item.text === "string") {
+        return item.text;
+      }
+      return JSON.stringify(item);
+    })
+    .join("\n");
 }
 
 function truncate(content: string): string {

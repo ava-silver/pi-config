@@ -205,9 +205,7 @@ export async function removeTerminalArtifactDirectory(artifactDir: string | unde
   if (!artifactDir) return;
   try {
     await fs.promises.rm(artifactDir, { recursive: true, force: true });
-  } catch {
-    // Cleanup is best-effort; a leftover artifact directory is harmless.
-  }
+  } catch {}
 }
 
 // --- Extension -------------------------------------------------------------
@@ -583,13 +581,13 @@ function shellTaskKind(shells: ShellManager): TaskKind {
       await untilAborted(Promise.all(terminals.map((terminal) => terminal.settled)), signal);
       return terminals.map(describeSettledShell).join(TASK_SECTION_SEPARATOR);
     },
-    snapshot(ids) {
+    async snapshot(ids) {
       const terminals = ids.flatMap((id) => shells.terminals.get(id) ?? []);
       const settled = terminals.filter((terminal) => terminal.status !== "running");
-      return Promise.resolve({
+      return {
         text: settled.map(describeSettledShell).join(TASK_SECTION_SEPARATOR),
         pending: terminals.filter((terminal) => terminal.status === "running").map((terminal) => terminal.id),
-      });
+      };
     },
   };
 }

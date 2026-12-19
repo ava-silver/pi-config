@@ -44,11 +44,8 @@ async function runAction(
   requireSupport(groups, action);
   const instructions = params.instructions?.trim() || undefined;
   const reports = await Promise.all(
-    groups.map(
-      (group) =>
-        (action === "compact"
-          ? group.kind.compact?.(group.ids, instructions, signal)
-          : group.kind.remove?.(group.ids)) ?? Promise.resolve(""),
+    groups.map((group) =>
+      action === "compact" ? group.kind.compact?.(group.ids, instructions, signal) : group.kind.remove?.(group.ids),
     ),
   );
   return reports.join("\n");

@@ -396,8 +396,8 @@ async function makeTerminalSession(
     compact: withBoundedFailure((instructions?: string) =>
       compactTerminalSession(state, host, command, launch, instructions),
     ),
-    answer: withBoundedFailure((questionId: string, text: string) =>
-      Promise.resolve(command({ type: "answer", questionId, text })),
+    answer: withBoundedFailure(async (questionId: string, text: string) =>
+      command({ type: "answer", questionId, text }),
     ),
     interrupt: () => interruptTerminalSession(state, host, command, exited).catch(() => {}),
     ...(host.open === undefined ? {} : { open: withBoundedFailure(open) }),

@@ -316,7 +316,7 @@ export default function (pi: ExtensionAPI) {
     updateWidget(ctx, snippets, enabled);
   });
 
-  pi.on("input", (event, ctx) => {
+  pi.on("input", async (event, ctx) => {
     if (enabled.size === 0) return; // continue unchanged
 
     snippets = loadSnippets();

@@ -12,7 +12,6 @@ import {
   SettingsManager,
   type SessionShutdownEvent,
 } from "@earendil-works/pi-coding-agent";
-import type { Api, Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import {
   bindChildSessionExtensions,
@@ -59,7 +58,12 @@ test("child denylist keeps extension and workflow structured tools available", a
               label: name,
               description: name,
               parameters: Type.Object({}),
-              execute: () => Promise.resolve({ content: [{ type: "text", text: "ok" }], details: {} }),
+              async execute() {
+                return {
+                  content: [{ type: "text", text: "ok" }],
+                  details: {},
+                };
+              },
             });
           }
         },
@@ -72,7 +76,12 @@ test("child denylist keeps extension and workflow structured tools available", a
       label: "Structured Output",
       description: "fixture structured result",
       parameters: Type.Object({ value: Type.String() }),
-      execute: (_id, params) => Promise.resolve({ content: [{ type: "text", text: params.value }], details: {} }),
+      async execute(_id, params) {
+        return {
+          content: [{ type: "text", text: params.value }],
+          details: {},
+        };
+      },
     });
     const { session } = await createAgentSession({
       cwd: directory,
@@ -232,27 +241,15 @@ test("alternate standalone cwd only uses explicit saved trust", async () => {
 });
 
 test("child model resolution preserves inherited-provider and ambiguity rules", () => {
-  const fixtureModel = (provider: string, id: string): Model<Api> => ({
-    id,
-    name: id,
-    api: "openai-completions",
-    provider,
-    baseUrl: "http://localhost",
-    reasoning: false,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 1,
-    maxTokens: 1,
-  });
   const models = [
-    fixtureModel("first", "inherited"),
-    fixtureModel("first", "shared"),
-    fixtureModel("second", "shared"),
-  ];
+    { provider: "first", id: "inherited" },
+    { provider: "first", id: "shared" },
+    { provider: "second", id: "shared" },
+  ] as any[];
   const registry = {
     find: (provider: string, id: string) => models.find((model) => model.provider === provider && model.id === id),
     getAll: () => models,
-  };
+  } as any;
 
   assert.equal(resolveChildModel(registry, undefined, { provider: "first", id: "inherited" }), models[0]);
   assert.equal(resolveChildModel(registry, "inherited", { provider: "first", id: "other" }), models[0]);
@@ -267,10 +264,10 @@ test("shutdown helper balances hooks and disposal despite errors", async () => {
   const session: DisposableChildSession = {
     extensionRunner: {
       hasHandlers: () => true,
-      emit(event: SessionShutdownEvent) {
+      async emit(event: SessionShutdownEvent) {
         emits++;
         assert.deepEqual(event, { type: "session_shutdown", reason: "quit" });
-        return Promise.reject(new Error("fixture shutdown failure"));
+        throw new Error("fixture shutdown failure");
       },
     },
     dispose() {

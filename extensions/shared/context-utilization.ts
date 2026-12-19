@@ -7,14 +7,12 @@ export interface ContextUtilization {
   contextWindow?: number | null;
 }
 
-const isFiniteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
-
 function usableTokens(value: number | null | undefined) {
-  return isFiniteNumber(value) && value >= 0 ? value : undefined;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function usableCapacity(value: number | null | undefined) {
-  return isFiniteNumber(value) && value > 0 ? value : undefined;
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 export function contextPercent(usage: ContextUtilization) {

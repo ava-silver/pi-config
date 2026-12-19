@@ -1,4 +1,5 @@
 import { copyToClipboard, CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { EditorComponent } from "@earendil-works/pi-tui";
 import { matchesKey } from "@earendil-works/pi-tui";
 
 interface EscapeEscalationRequest {
@@ -62,7 +63,7 @@ export default function (pi: ExtensionAPI): void {
         handleInput(data);
       };
 
-      return editor;
+      return editor as EditorComponent;
     });
   });
 }
