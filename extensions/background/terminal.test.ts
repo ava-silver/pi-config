@@ -73,16 +73,16 @@ function fakeHost(): FakeHost {
   let live = true;
   let terminals = 0;
   const host: TerminalHost = {
-    start: async ({ env, command }) => {
+    start: ({ env, command }) => {
       calls.push(["start", ...command]);
       const dir = env[CHANNEL_ENV];
       assert.ok(dir, "the child gets its channel");
       live = true;
       children.push(startChild(dir, "/tmp/child-session.jsonl"));
-      return `t${++terminals}`;
+      return Promise.resolve(`t${++terminals}`);
     },
-    isLive: async () => live,
-    stop: async (address) => void calls.push(["stop", address]),
+    isLive: () => Promise.resolve(live),
+    stop: (address) => Promise.resolve(void calls.push(["stop", address])),
   };
   return {
     host,
@@ -182,7 +182,7 @@ test("opening a subagent whose pi exited starts it again before showing its term
   const fake = fakeHost();
   const opened: string[] = [];
   const backend = makeTerminalBackend({
-    host: { ...fake.host, open: async (address) => void opened.push(address) },
+    host: { ...fake.host, open: (address) => Promise.resolve(void opened.push(address)) },
     piCommand: ["pi"],
   });
   const manager = createSubagentManager(backend.spawn, backend.resume);

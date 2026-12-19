@@ -2,7 +2,10 @@ import { createReadStream } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { Type, type Static } from "typebox";
+import Value from "typebox/value";
 import { mapWithConcurrency } from "../shared/concurrency.ts";
+import { isRecord } from "../shared/guards.ts";
 
 const DAY_MS = 86_400_000;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -27,14 +30,41 @@ export interface SessionFile {
   startedAt: number;
 }
 
-export interface SessionEntry {
-  type: string;
-  id?: string;
-  parentId?: string | null;
-  timestamp?: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- session JSON is untyped
-  [key: string]: any;
-}
+const ContentBlock = Type.Object({
+  type: Type.String(),
+  text: Type.Optional(Type.String()),
+  id: Type.Optional(Type.String()),
+  name: Type.Optional(Type.String()),
+  arguments: Type.Optional(Type.Unknown()),
+});
+const Content = Type.Union([Type.String(), Type.Array(ContentBlock)]);
+const SessionMessage = Type.Object({
+  role: Type.String(),
+  content: Type.Optional(Content),
+  command: Type.Optional(Type.String()),
+  output: Type.Optional(Type.String()),
+  isError: Type.Optional(Type.Boolean()),
+  toolName: Type.Optional(Type.String()),
+  toolCallId: Type.Optional(Type.String()),
+});
+const SessionEntrySchema = Type.Object({
+  type: Type.String(),
+  id: Type.Optional(Type.String()),
+  parentId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  timestamp: Type.Optional(Type.String()),
+  cwd: Type.Optional(Type.String()),
+  name: Type.Optional(Type.String()),
+  summary: Type.Optional(Type.String()),
+  display: Type.Optional(Type.Boolean()),
+  customType: Type.Optional(Type.String()),
+  content: Type.Optional(Content),
+  message: Type.Optional(SessionMessage),
+});
+const HeaderCwd = Type.Object({ cwd: Type.String() });
+const BashArguments = Type.Object({ command: Type.String() });
+
+export type SessionContent = Static<typeof Content>;
+export type SessionEntry = Static<typeof SessionEntrySchema>;
 
 export interface ParsedSession {
   cwd?: string | undefined;
@@ -83,8 +113,8 @@ async function readHeaderCwd(path: string): Promise<string | undefined> {
   const lines = createInterface({ input });
   try {
     for await (const first of lines) {
-      const cwd: unknown = JSON.parse(first)?.cwd;
-      return typeof cwd === "string" ? cwd : undefined;
+      const header: unknown = JSON.parse(first);
+      return Value.Check(HeaderCwd, header) ? header.cwd : undefined;
     }
   } catch {
     // Unreadable or malformed header: treat as no cwd.
@@ -102,7 +132,7 @@ export async function listSessionFiles(
   options: { cwd?: string | undefined; since?: number | undefined; until?: number | undefined },
 ): Promise<SessionFile[]> {
   const roots = options.cwd === undefined ? undefined : searchRoots(options.cwd);
-  const prefix = roots === undefined ? undefined : encodeCwd(roots[0]!);
+  const prefix = roots === undefined ? undefined : encodeCwd(roots[0]);
   const dirs = (await readdir(root).catch(() => [])).filter((dir) => prefix === undefined || dir.startsWith(prefix));
   const perDir = await Promise.all(
     dirs.map(async (dir) => {
@@ -147,7 +177,7 @@ export function parseSession(text: string): ParsedSession {
   const entries = text.split("\n").flatMap((line): SessionEntry[] => {
     try {
       const parsed: unknown = line.trim() ? JSON.parse(line) : undefined;
-      return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? [parsed as SessionEntry] : [];
+      return Value.Check(SessionEntrySchema, parsed) ? [parsed] : [];
     } catch {
       return [];
     }
@@ -166,10 +196,9 @@ export function parseSession(text: string): ParsedSession {
     branch.push(current);
   }
   branch.reverse();
-  const name = branch.findLast((entry) => entry.type === "session_info")?.name;
   return {
-    cwd: typeof header?.cwd === "string" ? header.cwd : undefined,
-    name: typeof name === "string" ? name : undefined,
+    cwd: header?.cwd,
+    name: branch.findLast((entry) => entry.type === "session_info")?.name,
     startedAt: header?.timestamp,
     branch,
   };
@@ -181,11 +210,11 @@ export const oneLine = (value: string, max = 200) => {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 };
 
-function textOf(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
+function textOf(content: SessionContent | undefined): string {
+  if (content === undefined) return "";
+  if (!Array.isArray(content)) return content;
   return content
-    .map((block) => (block?.type === "text" ? block.text : block?.type === "image" ? "[image]" : ""))
+    .map((block) => (block.type === "text" ? block.text : block.type === "image" ? "[image]" : ""))
     .filter(Boolean)
     .join("\n");
 }
@@ -209,21 +238,26 @@ function truncate(text: string, limits: EntryLimits, entryId: string | undefined
 
 /** Renders a value as unescaped text: strings as-is, arrays and objects recursively as `key=value`. */
 function plain(value: unknown): string {
-  if (typeof value === "string") return value;
+  if (Value.Check(Type.String(), value)) return value;
   if (Array.isArray(value)) return value.map(plain).join(" | ");
-  if (value !== null && typeof value === "object")
+  if (isRecord(value))
     return Object.entries(value)
       .map(([key, inner]) => `${key}=${plain(inner)}`)
       .join(" ");
   return JSON.stringify(value) ?? "";
 }
 
+/** The named tool calls in an assistant message's content. */
+export function toolCalls(content: SessionContent | undefined): { id?: string; name: string; arguments?: unknown }[] {
+  return (Array.isArray(content) ? content : []).flatMap(({ type, id, name, arguments: args }) =>
+    type === "toolCall" && name !== undefined ? [{ ...(id === undefined ? {} : { id }), name, arguments: args }] : [],
+  );
+}
+
 /** Readable call arguments: the command for bash, `key=value` pairs otherwise. */
 function callArgs(call: { name: string; arguments?: unknown }): string {
   const args = call.arguments;
-  return call.name === "bash" && typeof (args as { command?: unknown })?.command === "string"
-    ? (args as { command: string }).command
-    : plain(args ?? {});
+  return call.name === "bash" && Value.Check(BashArguments, args) ? args.command : plain(args ?? {});
 }
 
 function toolStub(call: { name: string; arguments?: unknown }): string {
@@ -239,33 +273,29 @@ export function renderEntry(
 ): { label: string; text: string } | undefined {
   const finish = (label: string, text: string) =>
     text.trim() ? { label, text: truncate(text.trim(), limits, entry.id) } : undefined;
-  if (entry.type === "compaction" || entry.type === "branch_summary")
-    return finish("summary", typeof entry.summary === "string" ? entry.summary : "");
+  if (entry.type === "compaction" || entry.type === "branch_summary") return finish("summary", entry.summary ?? "");
   // Extension-injected notes, such as subagent and background shell results, read like a user turn.
   if (entry.type === "custom_message" && entry.display !== false)
-    return finish(`note:${oneLine(String(entry.customType ?? "?"), 40)}`, textOf(entry.content));
+    return finish(`note:${oneLine(entry.customType ?? "?", 40)}`, textOf(entry.content));
   if (entry.type !== "message") return undefined;
   const message = entry.message;
   if (message?.role === "bashExecution") {
-    const output = tools === "full" ? `\n${typeof message.output === "string" ? message.output : ""}` : "";
-    return finish("user bash", `$ ${message.command}${output}`);
+    const output = tools === "full" ? `\n${message.output ?? ""}` : "";
+    return finish("user bash", `$ ${message.command ?? ""}${output}`);
   }
   if (message?.role === "user") return finish("user", textOf(message.content));
   if (message?.role === "assistant") {
-    const calls = Array.isArray(message.content)
-      ? message.content.filter((block: { type?: string }) => block?.type === "toolCall")
-      : [];
     const callText =
       tools === "none"
         ? []
-        : calls.map((call: { name: string; arguments?: unknown }) =>
+        : toolCalls(message.content).map((call) =>
             tools === "full" || tools === "calls" ? `[tool ${call.name}] ${callArgs(call)}` : toolStub(call),
           );
     return finish("assistant", [textOf(message.content), ...callText].filter(Boolean).join("\n"));
   }
   if (message?.role === "toolResult") {
     if (tools === "none" || tools === "calls" || (tools === "stubs" && !message.isError)) return undefined;
-    const prefix = `[${message.isError ? "tool error" : "tool result"} ${message.toolName}]`;
+    const prefix = `[${message.isError ? "tool error" : "tool result"} ${message.toolName ?? "?"}]`;
     return finish("tool", `${prefix}\n${textOf(message.content)}`);
   }
   return undefined;
@@ -393,13 +423,12 @@ export async function readSession(
     const rendered = entry && renderEntry(entry, "full", SINGLE_ENTRY);
     if (!entry || !rendered) return `${title}\n\nEntry ${options.entry} not found on the active branch.`;
     // An assistant turn's tool results are what the reader usually wants next.
-    const callIds = new Set<unknown>(
-      (Array.isArray(entry.message?.content) ? entry.message.content : [])
-        .filter((block: { type?: string }) => block?.type === "toolCall")
-        .map((block: { id?: unknown }) => block.id),
+    const callIds = new Set(
+      toolCalls(entry.message?.content).flatMap((call) => (call.id === undefined ? [] : [call.id])),
     );
     const results = session.branch.flatMap((candidate) => {
-      const result = callIds.has(candidate.message?.toolCallId) && renderEntry(candidate, "full", TOOL_RESULT_ENTRY);
+      const callId = candidate.message?.toolCallId;
+      const result = callId !== undefined && callIds.has(callId) && renderEntry(candidate, "full", TOOL_RESULT_ENTRY);
       return result ? [formatEntry(candidate, result)] : [];
     });
     return [title, formatEntry(entry, rendered), ...results].join("\n\n");

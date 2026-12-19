@@ -11,7 +11,7 @@ import { getAgentDir, VERSION, type ExtensionAPI, type Theme, type ThemeColor } 
 import { visibleWidth, truncateToWidth } from "@earendil-works/pi-tui";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { isRecord } from "./shared/guards.ts";
+import { isFiniteNumber, isRecord, isString } from "./shared/guards.ts";
 
 // ─── Vendored: header-color ───────────────────────────────────────────────────
 
@@ -154,13 +154,13 @@ class HeaderColor {
   }
 
   static parse(value: unknown, path: string): HeaderColor {
-    if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 255) {
+    if (isFiniteNumber(value) && Number.isInteger(value) && value >= 0 && value <= 255) {
       return new HeaderColor({ kind: "rgb", value: ansi256ToRgb(value) });
     }
-    if (typeof value === "string" && HEX_RGB_PATTERN.test(value)) {
+    if (isString(value) && HEX_RGB_PATTERN.test(value)) {
       return new HeaderColor({ kind: "rgb", value: parseHexRgb(value as `#${string}`) });
     }
-    if (typeof value === "string" && THEME_COLOR_SET.has(value)) {
+    if (isString(value) && THEME_COLOR_SET.has(value)) {
       return HeaderColor.fromThemeColor(value as ThemeColor);
     }
     throw new Error(`${path} must be a ThemeColor, #RRGGBB value, or integer from 0 to 255`);
@@ -238,7 +238,7 @@ function parseStartupHeaderConfig(v: unknown): StartupHeaderConfig {
       const path = `themeOverrides[${i}]`;
       const rec = expectRecord(o, path);
       assertKnownKeys(rec, ["theme", ...HEADER_COLOR_KEYS], path);
-      if (typeof rec.theme !== "string" || rec.theme.length === 0) {
+      if (!isString(rec.theme) || rec.theme.length === 0) {
         throw new Error(`${path}.theme must be a non-empty string`);
       }
       if (seen.has(rec.theme)) throw new Error(`themeOverrides contains duplicate theme: ${rec.theme}`);
@@ -459,7 +459,7 @@ export default function (pi: ExtensionAPI) {
       });
   });
 
-  pi.on("session_shutdown", async (_event, ctx) => {
+  pi.on("session_shutdown", (_event, ctx) => {
     if (!ctx.hasUI) return;
     ctx.ui.setHeader(undefined);
   });

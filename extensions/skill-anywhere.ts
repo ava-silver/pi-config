@@ -10,6 +10,7 @@
 
 import {
   CONFIG_DIR_NAME,
+  type ContextEvent,
   type ExtensionAPI,
   getAgentDir,
   loadSkills,
@@ -40,6 +41,22 @@ function expandSkillTokens(text: string, map: Map<string, Skill>): string {
     const skill = map.get(name);
     return skill ? `[/skill:${name}](${skill.filePath})` : _match;
   });
+}
+
+/** Expands skill tokens in a user message's text; returns the same message when nothing changes. */
+function expandMessage(msg: ContextEvent["messages"][number], map: Map<string, Skill>) {
+  if (msg.role !== "user") return msg;
+  const { content } = msg;
+  if (!Array.isArray(content)) {
+    const expanded = expandSkillTokens(content, map);
+    return expanded === content ? msg : { ...msg, content: expanded };
+  }
+  const blocks = content.map((block) => {
+    if (block.type !== "text") return block;
+    const text = expandSkillTokens(block.text, map);
+    return text === block.text ? block : { ...block, text };
+  });
+  return blocks.every((block, index) => block === content[index]) ? msg : { ...msg, content: blocks };
 }
 
 export function collectSkillDirs(
@@ -160,7 +177,7 @@ export default function (pi: ExtensionAPI): void {
     ctx.ui.addAutocompleteProvider((current) => createSkillAutocompleteProvider(current, () => skillMap));
   });
 
-  pi.on("resources_discover", async (event, ctx) => {
+  pi.on("resources_discover", (event, ctx) => {
     refresh(event.cwd, ctx.isProjectTrusted());
   });
 
@@ -168,7 +185,7 @@ export default function (pi: ExtensionAPI): void {
   // This fires after `input`, priming the map for subsequent messages.
   pi.on("before_agent_start", (event, ctx) => {
     if (!ctx.isProjectTrusted()) return;
-    const skills = (event as any).systemPromptOptions?.skills as Skill[] | undefined;
+    const skills = event.systemPromptOptions.skills;
     if (skills?.length) {
       skillMap = new Map(skills.map((s) => [s.name, s]));
     }
@@ -177,7 +194,7 @@ export default function (pi: ExtensionAPI): void {
   // Transform mid-line `/skill:name` tokens in the UI before the message is stored.
   // Works from the second message onwards (skillMap populated by before_agent_start).
   // Start-of-line tokens are left for pi's built-in expansion.
-  pi.on("input", async (event, _ctx) => {
+  pi.on("input", (event, _ctx) => {
     const expanded = expandSkillTokens(event.text, skillMap);
     if (expanded !== event.text) return { action: "transform", text: expanded };
   });
@@ -185,33 +202,9 @@ export default function (pi: ExtensionAPI): void {
   // Fallback: expand any remaining tokens right before the LLM sees them.
   // Catches the first message (skillMap not yet primed at input time) and any
   // tokens that slipped through input (e.g. skill not in map at that moment).
-  pi.on("context", (_event, _ctx) => {
+  pi.on("context", (event, _ctx) => {
     if (!skillMap.size) return;
-    let changed = false;
-    const messages = (_event as any).messages.map((msg: any) => {
-      if (msg.role !== "user") return msg;
-      const { content } = msg;
-      if (typeof content === "string") {
-        const expanded = expandSkillTokens(content, skillMap);
-        if (expanded === content) return msg;
-        changed = true;
-        return { ...msg, content: expanded };
-      }
-      if (Array.isArray(content)) {
-        let blockChanged = false;
-        const newContent = content.map((block: any) => {
-          if (block.type !== "text") return block;
-          const expanded = expandSkillTokens(block.text, skillMap);
-          if (expanded === block.text) return block;
-          blockChanged = true;
-          return { ...block, text: expanded };
-        });
-        if (!blockChanged) return msg;
-        changed = true;
-        return { ...msg, content: newContent };
-      }
-      return msg;
-    });
-    if (changed) return { messages };
+    const messages = event.messages.map((msg) => expandMessage(msg, skillMap));
+    if (messages.some((msg, index) => msg !== event.messages[index])) return { messages };
   });
 }

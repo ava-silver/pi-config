@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isString } from "./shared/guards.ts";
 import { escapeHtml, openReport } from "./shared/html-report.ts";
 
 const REPORT_FILE = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pi", "context-audit.html");
@@ -32,7 +33,7 @@ export type ContextAuditInput = {
 // chars/4 is a reliable rule-of-thumb for GPT-family tokenizers
 function tokens(value: unknown): number {
   try {
-    const text = typeof value === "string" ? value : JSON.stringify(value);
+    const text = isString(value) ? value : JSON.stringify(value);
     return Math.ceil(text.length / 4);
   } catch {
     return 0;

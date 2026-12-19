@@ -42,7 +42,7 @@ function fakeSession(overrides: Partial<SubagentSession> = {}): SubagentSession 
     meta: () => ({ modelLabel: "fake/model" }),
     send: async () => {},
     answer: async () => {},
-    compact: async () => ({ tokensBefore: 10 }),
+    compact: () => Promise.resolve({ tokensBefore: 10 }),
     interrupt: async () => {},
     close: async () => {},
     ...overrides,
@@ -51,9 +51,9 @@ function fakeSession(overrides: Partial<SubagentSession> = {}): SubagentSession 
 
 /** A spawn whose session settles immediately with `finalText`. */
 function settledSpawn(session: () => SubagentSession, finalText = "done") {
-  return async (_task: SpawnTask, onEvent: EventSink) => {
+  return (_task: SpawnTask, onEvent: EventSink) => {
     onEvent({ _tag: "RunSettled", outcome: { _tag: "Completed", finalText } });
-    return session();
+    return Promise.resolve(session());
   };
 }
 
@@ -248,11 +248,11 @@ test("events a backend emits while spawning are folded in order once it is track
 
 test("restore tracks resumable records as idle and skips ones that cannot resume", async () => {
   const resumed: string[] = [];
-  const manager = createSubagentManager(stubSpawn, async (resumeTask, sessionFilePath, onEvent) => {
-    if (sessionFilePath === "/tmp/broken.jsonl") throw new Error("resume failed");
+  const manager = createSubagentManager(stubSpawn, (resumeTask, sessionFilePath, onEvent) => {
+    if (sessionFilePath === "/tmp/broken.jsonl") return Promise.reject(new Error("resume failed"));
     resumed.push(resumeTask.title);
     onEvent({ _tag: "UserMessage", text: resumeTask.prompt });
-    return fakeSession({ meta: () => ({ modelLabel: "fake/resumed", sessionFilePath }) });
+    return Promise.resolve(fakeSession({ meta: () => ({ modelLabel: "fake/resumed", sessionFilePath }) }));
   });
   const record = {
     version: 1 as const,
@@ -294,9 +294,10 @@ test("dispose closes every session even when one fails to close", async () => {
     settledSpawn(() => {
       const name = `s${++spawned}`;
       return fakeSession({
-        close: async () => {
-          if (name === "s1") throw new Error("close failed");
+        close: () => {
+          if (name === "s1") return Promise.reject(new Error("close failed"));
           closed.push(name);
+          return Promise.resolve();
         },
       });
     }),
@@ -318,7 +319,7 @@ test("aborting a compaction wait keeps the subagent compacting until compaction 
           new Promise((resolve) => {
             finish = () => resolve({ tokensBefore: 100, estimatedTokensAfter: 10 });
           }),
-        send: async (text) => void sent.push(text),
+        send: (text) => Promise.resolve(void sent.push(text)),
       }),
     ),
   );
@@ -345,16 +346,19 @@ test("aborting a compaction wait keeps the subagent compacting until compaction 
 
 test("cancel resolves when dispose runs concurrently with a pending interrupt", async () => {
   let finishInterrupt: (() => void) | undefined;
-  const manager = createSubagentManager(async () =>
-    fakeSession({
-      interrupt: () =>
-        new Promise<void>((resolve) => {
-          finishInterrupt = resolve;
-        }),
-      close: async () => {
-        finishInterrupt?.();
-      },
-    }),
+  const manager = createSubagentManager(() =>
+    Promise.resolve(
+      fakeSession({
+        interrupt: () =>
+          new Promise<void>((resolve) => {
+            finishInterrupt = resolve;
+          }),
+        close: () => {
+          finishInterrupt?.();
+          return Promise.resolve();
+        },
+      }),
+    ),
   );
   const snap = await manager.spawn(task("hang"));
   const cancelling = manager.cancel([snap.id]);
@@ -365,13 +369,16 @@ test("cancel resolves when dispose runs concurrently with a pending interrupt", 
 
 test("cancel force-settles and closes a session whose interrupt returns without settling", async () => {
   let closed = false;
-  const manager = createSubagentManager(async () =>
-    fakeSession({
-      interrupt: async () => {},
-      close: async () => {
-        closed = true;
-      },
-    }),
+  const manager = createSubagentManager(() =>
+    Promise.resolve(
+      fakeSession({
+        interrupt: async () => {},
+        close: () => {
+          closed = true;
+          return Promise.resolve();
+        },
+      }),
+    ),
   );
   try {
     const snap = await manager.spawn(task("silent interrupt"));
@@ -396,8 +403,9 @@ test("pruning settled subagents skips one that is currently compacting", async (
           new Promise((resolve) => {
             finishCompact = () => resolve({ tokensBefore: 100, estimatedTokensAfter: 10 });
           }),
-        close: async () => {
+        close: () => {
           if (isFirst) firstClosed = true;
+          return Promise.resolve();
         },
       });
     }),

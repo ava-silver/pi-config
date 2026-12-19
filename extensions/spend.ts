@@ -1,9 +1,11 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { appendFile, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { Type, type Static } from "typebox";
+import Value from "typebox/value";
 import { mapWithConcurrency } from "./shared/concurrency.ts";
+import { isFiniteNumber } from "./shared/guards.ts";
 import { openReport } from "./shared/html-report.ts";
 
 const CACHE_DIR = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pi");
@@ -41,38 +43,88 @@ export function recordKey(kind: SpendKind, entryId: string, timestamp: number): 
 }
 
 export function isValidTimestamp(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= MIN_TIMESTAMP && value <= MAX_TIMESTAMP;
+  return isFiniteNumber(value) && value >= MIN_TIMESTAMP && value <= MAX_TIMESTAMP;
 }
 
-export function asRecord(entry: any, session: SessionFile): SpendRecord | undefined {
-  if (typeof entry?.id !== "string" || !entry.id) return;
+const EntryId = Type.String({ minLength: 1 });
+const OptionalNumber = Type.Optional(Type.Number());
+const SpendKindSchema = Type.Union([
+  Type.Literal("assistant"),
+  Type.Literal("tool"),
+  Type.Literal("compaction"),
+  Type.Literal("branch_summary"),
+]);
+const UsageSchema = Type.Object({
+  cost: Type.Object({ total: Type.Number() }),
+  input: OptionalNumber,
+  output: OptionalNumber,
+  cacheRead: OptionalNumber,
+  cacheWrite: OptionalNumber,
+});
+const SessionEntrySchema = Type.Union([
+  Type.Object({
+    type: Type.Literal("message"),
+    id: EntryId,
+    message: Type.Union([
+      Type.Object({
+        role: Type.Literal("assistant"),
+        timestamp: Type.Number(),
+        usage: UsageSchema,
+        provider: Type.Optional(Type.String()),
+        model: Type.Optional(Type.String()),
+        responseModel: Type.Optional(Type.String()),
+      }),
+      Type.Object({ role: Type.Literal("toolResult"), timestamp: Type.Number(), usage: UsageSchema }),
+    ]),
+  }),
+  Type.Object({
+    type: Type.Union([Type.Literal("compaction"), Type.Literal("branch_summary")]),
+    id: EntryId,
+    timestamp: Type.String(),
+    usage: UsageSchema,
+  }),
+]);
+const SessionHeaderSchema = Type.Object({
+  type: Type.Literal("session"),
+  id: EntryId,
+  cwd: Type.Optional(Type.String()),
+});
 
-  let kind: SpendKind;
-  let usage;
-  let timestamp: number;
-  let provider = "Tools";
-  let model = "summaries";
-  if (entry.type === "message" && entry.message?.role === "assistant") {
-    const message = entry.message as AssistantMessage;
-    kind = "assistant";
-    usage = message.usage;
-    timestamp = message.timestamp;
-    provider = message.provider || "unknown";
-    model = message.responseModel || message.model || "unknown";
-  } else if (entry.type === "message" && entry.message?.role === "toolResult" && entry.message.usage) {
-    kind = "tool";
-    usage = entry.message.usage;
-    timestamp = entry.message.timestamp;
-  } else if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) {
-    kind = entry.type;
-    usage = entry.usage;
-    timestamp = Date.parse(entry.timestamp);
-  } else {
-    return;
+type UsageEntry = Static<typeof SessionEntrySchema>;
+type Classified = {
+  kind: SpendKind;
+  usage: Static<typeof UsageSchema>;
+  timestamp: number;
+  provider: string;
+  model: string;
+};
+
+function classify(entry: UsageEntry): Classified {
+  if (entry.type !== "message") {
+    return {
+      kind: entry.type,
+      usage: entry.usage,
+      timestamp: Date.parse(entry.timestamp),
+      provider: "Tools",
+      model: "summaries",
+    };
   }
+  const { message } = entry;
+  return message.role === "assistant"
+    ? {
+        kind: "assistant",
+        usage: message.usage,
+        timestamp: message.timestamp,
+        provider: message.provider || "unknown",
+        model: message.responseModel || message.model || "unknown",
+      }
+    : { kind: "tool", usage: message.usage, timestamp: message.timestamp, provider: "Tools", model: "summaries" };
+}
 
-  const cost = usage?.cost?.total;
-  if (!isValidTimestamp(timestamp) || !Number.isFinite(cost)) return;
+export function asRecord(entry: unknown, session: SessionFile): SpendRecord | undefined {
+  if (!Value.Check(SessionEntrySchema, entry)) return;
+  const { kind, usage, timestamp, provider, model } = classify(entry);
+  if (!isValidTimestamp(timestamp)) return;
 
   return {
     v: 3,
@@ -84,7 +136,7 @@ export function asRecord(entry: any, session: SessionFile): SpendRecord | undefi
     timestamp,
     provider,
     model,
-    cost,
+    cost: usage.cost.total,
     input: usage.input || 0,
     output: usage.output || 0,
     cacheRead: usage.cacheRead || 0,
@@ -153,10 +205,8 @@ function parseSessionText(text: string): SpendRecord[] | undefined {
     if (!line) continue;
     try {
       const entry: unknown = JSON.parse(line);
-      if (typeof entry !== "object" || entry === null) continue;
-      const candidate = entry as { type?: unknown; id?: unknown; cwd?: unknown };
-      if (candidate.type === "session" && typeof candidate.id === "string" && candidate.id) {
-        session = { id: candidate.id, ...(typeof candidate.cwd === "string" ? { cwd: candidate.cwd } : {}) };
+      if (Value.Check(SessionHeaderSchema, entry)) {
+        session = { id: entry.id, ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }) };
       } else if (session) {
         const record = asRecord(entry, session);
         if (record) records.push(record);
@@ -188,106 +238,69 @@ export async function parseStableSession(
   }
 }
 
+const MetadataSchema = Type.Object({ size: Type.Number(), mtimeMs: Type.Number() });
+const IndexSchema = Type.Object({ sessions: Type.Record(Type.String(), Type.Unknown()) });
+const LedgerFields = {
+  sessionId: EntryId,
+  key: EntryId,
+  timestamp: Type.Number(),
+  provider: Type.String(),
+  model: Type.String(),
+  cost: Type.Number(),
+  input: Type.Number(),
+  output: Type.Number(),
+  cacheRead: Type.Number(),
+  cacheWrite: Type.Number(),
+  cwd: Type.Optional(Type.String()),
+};
+const LedgerV3Schema = Type.Object({ v: Type.Literal(3), kind: SpendKindSchema, entryId: EntryId, ...LedgerFields });
+const LedgerLegacySchema = Type.Object({ v: Type.Union([Type.Literal(1), Type.Literal(2)]), ...LedgerFields });
+
 function parseIndex(text: string): SessionIndex | undefined {
   try {
     const value: unknown = JSON.parse(text);
-    if (typeof value !== "object" || value === null) return;
-    const sessions = (value as { sessions?: unknown }).sessions;
-    if (typeof sessions !== "object" || sessions === null || Array.isArray(sessions)) return;
+    if (!Value.Check(IndexSchema, value)) return;
     return Object.fromEntries(
-      Object.entries(sessions).flatMap(([path, metadata]) => {
-        if (typeof metadata !== "object" || metadata === null) return [];
-        const { size, mtimeMs } = metadata as { size?: unknown; mtimeMs?: unknown };
-        return typeof size === "number" &&
-          Number.isFinite(size) &&
-          typeof mtimeMs === "number" &&
-          Number.isFinite(mtimeMs)
-          ? [[path, { size, mtimeMs }]]
-          : [];
-      }),
+      Object.entries(value.sessions).flatMap(([path, metadata]) =>
+        Value.Check(MetadataSchema, metadata) ? [[path, { size: metadata.size, mtimeMs: metadata.mtimeMs }]] : [],
+      ),
     );
   } catch {
     return;
   }
 }
 
-type LedgerCandidate = { [key: string]: unknown };
 type LedgerIdentity = { kind: SpendKind; entryId: string };
 
-function hasValidLedgerFields(candidate: LedgerCandidate): boolean {
-  const { sessionId, key, timestamp, provider, model, cost, input, output, cacheRead, cacheWrite } = candidate;
-  return !(
-    (Object.hasOwn(candidate, "cwd") && typeof candidate.cwd !== "string") ||
-    typeof sessionId !== "string" ||
-    !sessionId ||
-    typeof key !== "string" ||
-    !key ||
-    !isValidTimestamp(timestamp) ||
-    typeof provider !== "string" ||
-    typeof model !== "string" ||
-    typeof cost !== "number" ||
-    !Number.isFinite(cost) ||
-    typeof input !== "number" ||
-    !Number.isFinite(input) ||
-    typeof output !== "number" ||
-    !Number.isFinite(output) ||
-    typeof cacheRead !== "number" ||
-    !Number.isFinite(cacheRead) ||
-    typeof cacheWrite !== "number" ||
-    !Number.isFinite(cacheWrite)
-  );
+function v3Identity({ kind, entryId, key, timestamp }: Static<typeof LedgerV3Schema>): LedgerIdentity | undefined {
+  return key === recordKey(kind, entryId, timestamp) ? { kind, entryId } : undefined;
 }
 
-function parseLedgerIdentity(
-  candidate: LedgerCandidate,
-  sessionId: string,
-  key: string,
-  timestamp: number,
-): LedgerIdentity | undefined {
-  if (candidate.v === 3) {
-    const { kind, entryId } = candidate;
-    if (
-      (kind !== "assistant" && kind !== "tool" && kind !== "compaction" && kind !== "branch_summary") ||
-      typeof entryId !== "string" ||
-      !entryId ||
-      key !== recordKey(kind, entryId, timestamp)
-    )
-      return;
-    return { kind, entryId };
-  }
-  if (candidate.v === 2 && key.startsWith(`${sessionId}:`)) {
-    const entryId = key.slice(sessionId.length + 1);
-    return entryId ? { kind: "assistant", entryId } : undefined;
-  }
-  return candidate.v === 1 ? { kind: "assistant", entryId: key } : undefined;
+function legacyIdentity({ v, sessionId, key }: Static<typeof LedgerLegacySchema>): LedgerIdentity | undefined {
+  if (v === 1) return { kind: "assistant", entryId: key };
+  const entryId = key.startsWith(`${sessionId}:`) ? key.slice(sessionId.length + 1) : "";
+  return entryId ? { kind: "assistant", entryId } : undefined;
 }
 
 export function parseLedgerRecord(value: unknown): SpendRecord | undefined {
-  if (typeof value !== "object" || value === null) return;
-  const candidate = value as LedgerCandidate;
-  if (!hasValidLedgerFields(candidate)) return;
-  const { sessionId, key, timestamp, provider, model, cost, input, output, cacheRead, cacheWrite } = candidate as {
-    sessionId: string;
-    key: string;
-    timestamp: number;
-    provider: string;
-    model: string;
-    cost: number;
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-  };
-  const identity = parseLedgerIdentity(candidate, sessionId, key, timestamp);
+  const fields = Value.Check(LedgerV3Schema, value)
+    ? value
+    : Value.Check(LedgerLegacySchema, value)
+      ? value
+      : undefined;
+  if (!fields || !isValidTimestamp(fields.timestamp)) return;
+  const identity = fields.v === 3 ? v3Identity(fields) : legacyIdentity(fields);
   if (!identity) return;
+  const { kind, entryId } = identity;
+  const { sessionId, timestamp, provider, model, cost, input, output, cacheRead, cacheWrite, cwd } = fields;
 
   return {
     v: 3,
-    key: recordKey(identity.kind, identity.entryId, timestamp),
-    kind: identity.kind,
-    entryId: identity.entryId,
+    key: recordKey(kind, entryId, timestamp),
+    kind,
+    entryId,
     sessionId,
-    ...(typeof candidate.cwd === "string" ? { cwd: candidate.cwd } : {}),
+    ...(cwd === undefined ? {} : { cwd }),
     timestamp,
     provider,
     model,

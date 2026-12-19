@@ -72,20 +72,25 @@ export interface FooterSegmentStore {
 const isSegment = (value: unknown): value is TransientSegment =>
   isRecord(value) && typeof value.text === "string" && typeof value.bg === "string" && typeof value.fg === "string";
 
+const isKeyed = (value: unknown): value is Record<string, unknown> & { key: string } =>
+  isRecord(value) && typeof value.key === "string";
+
+const isFiniteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
 /** Collect segments and background costs emitted by other extensions. Used by the footer. */
 export function createFooterSegmentStore(events: EventBus, onChange: () => void): FooterSegmentStore {
   const segments = new Map<string, TransientSegment>();
   const costs = new Map<string, number>();
   const unsubscribers = [
     events.on(SEGMENT_CHANNEL, (data) => {
-      if (!isRecord(data) || typeof data.key !== "string") return;
+      if (!isKeyed(data)) return;
       if (isSegment(data.segment)) segments.set(data.key, data.segment);
       else if (data.segment !== null || !segments.delete(data.key)) return;
       onChange();
     }),
     events.on(COST_CHANNEL, (data) => {
-      if (!isRecord(data) || typeof data.key !== "string") return;
-      if (typeof data.cost === "number" && Number.isFinite(data.cost)) costs.set(data.key, data.cost);
+      if (!isKeyed(data)) return;
+      if (isFiniteNumber(data.cost)) costs.set(data.key, data.cost);
       else if (data.cost !== null || !costs.delete(data.key)) return;
       onChange();
     }),

@@ -98,9 +98,10 @@ export function setupSubagentChild(pi: ExtensionAPI, dir: string) {
   };
   const emitUsage = (context: ExtensionContext) => {
     const usage = context.getContextUsage();
+    const tokens = usage?.tokens ?? undefined;
     emit({
       _tag: "UsageChanged",
-      ...(typeof usage?.tokens === "number" ? { tokens: usage.tokens } : {}),
+      ...(tokens === undefined ? {} : { tokens }),
       ...(usage?.contextWindow === undefined ? {} : { contextWindow: usage.contextWindow }),
       cost: sessionCost(context.sessionManager.getEntries()),
     });

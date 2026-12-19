@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isReadToolResult, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { isString } from "./shared/guards.ts";
 
 const LOCAL_FILENAME = "AGENTS.local.md";
 const SUBDIRECTORY_FILENAME = "AGENTS.md";
@@ -52,7 +53,7 @@ export default function agentsMdExtension(pi: ExtensionAPI): void {
 
   pi.on("session_start", () => loaded.clear());
 
-  pi.on("before_agent_start", async (event, ctx) => {
+  pi.on("before_agent_start", (event, ctx) => {
     const files = findLocalAgentsFiles(ctx.cwd, ctx.isProjectTrusted());
     if (files.length === 0) return;
 
@@ -67,7 +68,7 @@ export default function agentsMdExtension(pi: ExtensionAPI): void {
   pi.on("tool_result", (event, ctx) => {
     if (!isReadToolResult(event) || event.isError || !ctx.isProjectTrusted()) return;
     const readPath = event.input.path;
-    if (typeof readPath !== "string") return;
+    if (!isString(readPath)) return;
 
     const files = findSubdirectoryAgentsFiles(ctx.cwd, readPath).filter((path) => !loaded.has(path));
     const blocks: string[] = [];
@@ -78,7 +79,9 @@ export default function agentsMdExtension(pi: ExtensionAPI): void {
         loaded.add(path);
         paths.push(path);
         blocks.push(`<subdirectory_instructions path="${path}">\n${content}\n</subdirectory_instructions>`);
-      } catch {}
+      } catch {
+        // Unreadable files are skipped.
+      }
     }
     if (blocks.length === 0) return;
 

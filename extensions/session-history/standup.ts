@@ -3,8 +3,10 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { Type } from "typebox";
+import Value from "typebox/value";
 import { mapWithConcurrency } from "../shared/concurrency.ts";
-import { parseSession, searchRoots, type SessionEntry, type SessionFile } from "./core.ts";
+import { parseSession, searchRoots, type SessionContent, type SessionEntry, type SessionFile } from "./core.ts";
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 20_000;
@@ -52,22 +54,20 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 const clipMiddle = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max * 0.4)}\n…\n${text.slice(-max * 0.6)}` : text;
 
-const textOf = (content: unknown): string =>
-  typeof content === "string"
-    ? content
-    : Array.isArray(content)
-      ? content
-          .filter((block) => block?.type === "text" && typeof block.text === "string")
-          .map((block) => block.text as string)
-          .join("\n")
-      : "";
+const JiraItem = Type.Object({ key: Type.String(), fields: Type.Object({ summary: Type.String() }) });
+
+const textOf = (content: SessionContent | undefined): string => {
+  if (content === undefined) return "";
+  if (!Array.isArray(content)) return content;
+  return content.flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : [])).join("\n");
+};
 
 const formatLocalDay = (ms: number): string =>
   new Date(ms).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 
 /** My requests, the agent's turn-ending replies, and compaction summaries; tool traffic is left out. */
 function renderStandupEntry(entry: SessionEntry, includeDay = false): string | undefined {
-  if (entry.type === "compaction" && typeof entry.summary === "string")
+  if (entry.type === "compaction" && entry.summary !== undefined)
     return `[summary] ${clip(entry.summary, MAX_MESSAGE_CHARS * 2)}`;
   const message = entry.type === "message" ? entry.message : undefined;
   if (message?.role === "user") {
@@ -75,8 +75,7 @@ function renderStandupEntry(entry: SessionEntry, includeDay = false): string | u
     const prefix = includeDay && !Number.isNaN(ms) ? `me (${formatLocalDay(ms)})` : "me";
     return `${prefix}: ${clip(textOf(message.content).trim(), MAX_MESSAGE_CHARS)}`;
   }
-  const endsTurn =
-    Array.isArray(message?.content) && !message.content.some((block: { type?: string }) => block?.type === "toolCall");
+  const endsTurn = Array.isArray(message?.content) && !message.content.some((block) => block.type === "toolCall");
   if (message?.role === "assistant" && endsTurn) {
     const text = textOf(message.content).trim();
     return text ? `agent: ${clip(text, MAX_MESSAGE_CHARS)}` : undefined;
@@ -91,8 +90,8 @@ const isExcludedCwd = (cwd: string | undefined, excluded: readonly string[]): bo
 };
 
 const isSubagentSession = (branch: SessionEntry[]): boolean => {
-  const firstUser = branch.find((entry) => entry.type === "message" && entry.message?.role === "user");
-  return firstUser !== undefined && textOf(firstUser.message.content).startsWith(SUBAGENT_PREFIX);
+  const firstUser = branch.find((entry) => entry.type === "message" && entry.message?.role === "user")?.message;
+  return firstUser !== undefined && textOf(firstUser.content).startsWith(SUBAGENT_PREFIX);
 };
 
 /** Renders the part of a session after `since`, or undefined when excluded, a subagent, or I sent nothing in that window. */
@@ -168,17 +167,9 @@ export function parseJiraTickets(raw: string): JiraTicket[] {
     return [];
   }
   if (!Array.isArray(parsed)) return [];
-  return parsed.flatMap((item): JiraTicket[] => {
-    if (item === null || typeof item !== "object") return [];
-    const record = item as Record<string, unknown>;
-    const fields =
-      record.fields !== null && typeof record.fields === "object"
-        ? (record.fields as Record<string, unknown>)
-        : undefined;
-    return typeof record.key === "string" && typeof fields?.summary === "string"
-      ? [{ key: record.key, summary: fields.summary }]
-      : [];
-  });
+  return parsed.flatMap((item: unknown): JiraTicket[] =>
+    Value.Check(JiraItem, item) ? [{ key: item.key, summary: item.fields.summary }] : [],
+  );
 }
 
 /** Active and recently updated Jira tickets assigned to me, for correlating topics to ticket keys. */

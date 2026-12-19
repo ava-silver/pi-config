@@ -239,13 +239,17 @@ function notify(state: ManagerState, id?: string) {
   for (const listener of Array.from(state.listeners)) {
     try {
       listener();
-    } catch {}
+    } catch {
+      // A throwing listener must not break the manager.
+    }
   }
   if (!id) return;
   for (const listener of state.idListeners.get(id) ?? []) {
     try {
       listener();
-    } catch {}
+    } catch {
+      // A throwing listener must not break the manager.
+    }
   }
 }
 
@@ -366,7 +370,9 @@ function settle(state: ManagerState, entry: Entry, outcome: RunOutcome) {
   notify(state, snapshot.id);
   try {
     if (!state.disposed) state.onSettled?.(snapshot, consumed);
-  } catch {}
+  } catch {
+    // A throwing observer must not break the manager.
+  }
   pruneSettled(state);
 }
 
@@ -439,7 +445,9 @@ function foldEvent(state: ManagerState, entry: Entry, event: SubagentEvent) {
       snapshot.pendingQuestions.push(event.question);
       try {
         state.onQuestion?.(snapshot, event.question, (state.waitInterest.get(snapshot.id) ?? 0) > 0);
-      } catch {}
+      } catch {
+        // A throwing observer must not break the manager.
+      }
       break;
     case "QuestionClosed":
       snapshot.pendingQuestions = snapshot.pendingQuestions.filter((question) => question.id !== event.questionId);
@@ -811,9 +819,7 @@ function createView(state: ManagerState): SubagentReadModel {
 
 export function createSubagentManager(
   spawnFn: SpawnFn,
-  resumeFn: ResumeFn = async () => {
-    throw new Error("Restore is unavailable.");
-  },
+  resumeFn: ResumeFn = () => Promise.reject(new Error("Restore is unavailable.")),
 ): SubagentManager {
   const state = createManagerState();
   return {

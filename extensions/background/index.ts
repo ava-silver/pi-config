@@ -1,5 +1,5 @@
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Editor, matchesKey, type EditorComponent } from "@earendil-works/pi-tui";
+import { Editor, matchesKey } from "@earendil-works/pi-tui";
 import { BackgroundHub } from "./src/hub.ts";
 import { setupSubagentChild, subagentChannel } from "./src/child.ts";
 import { setupSubagents } from "./subagents.ts";
@@ -62,7 +62,7 @@ export default function (pi: ExtensionAPI) {
           handleInput(data);
         };
       }
-      return editor as EditorComponent;
+      return editor;
     });
   });
 }

@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import type { Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import {
   DefaultResourceLoader,
   getAgentDir,
@@ -95,10 +95,10 @@ export async function bindChildSessionExtensions(session: Pick<AgentSession, "bi
 
 /** Resolve a child model hint against the parent's registry. */
 export function resolveChildModel(
-  registry: ModelRegistry,
+  registry: Pick<ModelRegistry, "find" | "getAll">,
   hint: string | undefined,
   inherited: { provider: string; id: string } | undefined,
-): Model<any> | undefined {
+): Model<Api> | undefined {
   if (!hint) {
     if (!inherited) return undefined;
     return registry.find(inherited.provider, inherited.id) ?? undefined;
