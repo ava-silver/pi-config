@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type RexRunner, rexHost } from "./src/backends/rex.ts";
+import { type RexRunner, rexHost, rexSession } from "./src/backends/rex.ts";
 
 function fakeRex() {
   const blocks = new Map<string, { placement: "placed" | "detached"; label: string; window_id?: string | undefined }>();
@@ -58,7 +58,7 @@ function fakeRex() {
 
 test("a subagent starts detached and is live until its block disappears", async () => {
   const fake = fakeRex();
-  const host = rexHost(fake.rex, "s", "parentBlock");
+  const host = rexHost(fake.rex, () => Promise.resolve("s"), "parentBlock");
   const address = await host.start({ title: "Fix it", cwd: "/tmp", env: {}, command: ["pi"] });
   assert.equal(fake.blocks.get(address)?.placement, "detached");
   assert.equal(await host.isLive(address), true);
@@ -68,7 +68,7 @@ test("a subagent starts detached and is live until its block disappears", async 
 
 test("opening a detached subagent places it in its own window without leaving the placeholder", async () => {
   const fake = fakeRex();
-  const host = rexHost(fake.rex, "s", "parentBlock");
+  const host = rexHost(fake.rex, () => Promise.resolve("s"), "parentBlock");
   const address = await host.start({ title: "Fix it", cwd: "/tmp", env: {}, command: ["pi"] });
   await host.open?.(address, "Fix it");
   assert.deepEqual([...fake.blocks.keys()], ["parentBlock", address]);
@@ -77,7 +77,7 @@ test("opening a detached subagent places it in its own window without leaving th
 
 test("opening a subagent that is already in a tab only focuses it", async () => {
   const fake = fakeRex();
-  const host = rexHost(fake.rex, "s", "parentBlock");
+  const host = rexHost(fake.rex, () => Promise.resolve("s"), "parentBlock");
   const address = await host.start({ title: "Fix it", cwd: "/tmp", env: {}, command: ["pi"] });
   await host.open?.(address, "Fix it");
   fake.calls.length = 0;
@@ -87,13 +87,13 @@ test("opening a subagent that is already in a tab only focuses it", async () => 
 
 test("opening a subagent whose block is gone fails", async () => {
   const fake = fakeRex();
-  const host = rexHost(fake.rex, "s", "parentBlock");
+  const host = rexHost(fake.rex, () => Promise.resolve("s"), "parentBlock");
   await assert.rejects(() => host.open?.("missing", "Fix it") ?? Promise.resolve(), /gone/);
 });
 
 test("subagent tabs sit right below their parent's tab, in spawn order", async () => {
   const fake = fakeRex();
-  const host = rexHost(fake.rex, "s", "parentBlock");
+  const host = rexHost(fake.rex, () => Promise.resolve("s"), "parentBlock");
   for (const title of ["One", "Two"]) {
     const address = await host.start({ title, cwd: "/tmp", env: {}, command: ["pi"] });
     await host.open?.(address, title);
@@ -102,4 +102,17 @@ test("subagent tabs sit right below their parent's tab, in spawn order", async (
     fake.windows.map((window) => window.label),
     ["work", "╰─ One", "╰─ Two", "other"],
   );
+});
+
+test("the session is the one that owns REX_BLOCK, resolved once, unless REX_SESSION is set", async () => {
+  const calls: string[][] = [];
+  const rex: RexRunner = (args) => {
+    calls.push([...args]);
+    return Promise.resolve("block: block:b\nsession: session:abc\nlabel: shell\n");
+  };
+  const session = rexSession(rex, "block:b", undefined);
+  assert.deepEqual(await Promise.all([session(), session()]), ["session:abc", "session:abc"]);
+  assert.deepEqual(calls, [["block", "inspect", "block:b"]]);
+  assert.equal(await rexSession(rex, "block:b", "fromEnv")(), "fromEnv");
+  assert.equal(calls.length, 1);
 });

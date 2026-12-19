@@ -27,7 +27,7 @@ import type {
   SubagentStatus,
   TranscriptItem,
 } from "./domain.ts";
-import { execRex, rexBackendAvailable, rexHost } from "./backends/rex.ts";
+import { execRex, rexBackendAvailable, rexHost, rexSession } from "./backends/rex.ts";
 import { resumePiSession, spawnPiSession } from "./backends/pi.ts";
 import { makeTerminalBackend } from "./backends/terminal.ts";
 
@@ -854,7 +854,7 @@ export const terminalBackendAvailable = () => rexBackendAvailable();
 export function createDefaultSubagentManager() {
   if (!rexBackendAvailable()) return createSubagentManager(spawnPiSession, resumePiSession);
   const backend = makeTerminalBackend({
-    host: rexHost(execRex, process.env.REX_SESSION ?? ""),
+    host: rexHost(execRex, rexSession(execRex)),
     piCommand: [process.execPath],
   });
   return createSubagentManager(backend.spawn, backend.resume);

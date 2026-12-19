@@ -36,9 +36,32 @@ interface BlockInfo {
   readonly window_id?: string;
 }
 
-export function rexHost(rex: RexRunner, sessionId: string, parentBlockId = process.env.REX_BLOCK): TerminalHost {
+/** Resolves the Rex session once. Rex sets only REX_BLOCK, so the session is the one that owns that block. */
+export function rexSession(
+  rex: RexRunner,
+  block = process.env.REX_BLOCK,
+  fromEnv = process.env.REX_SESSION,
+): () => Promise<string> {
+  let session: Promise<string> | undefined;
+  return () => {
+    if (fromEnv) return Promise.resolve(fromEnv);
+    session ??= rex(["block", "inspect", block ?? ""]).then((output) => {
+      const id = /^session: (\S+)/m.exec(output)?.[1];
+      if (!id) throw new Error(`rex block inspect ${block}: no session in output`);
+      return id;
+    });
+    session.catch(() => (session = undefined));
+    return session;
+  };
+}
+
+export function rexHost(
+  rex: RexRunner,
+  session: () => Promise<string>,
+  parentBlockId = process.env.REX_BLOCK,
+): TerminalHost {
   const call = async <T>(method: string, args: Readonly<Record<string, unknown>>) =>
-    JSON.parse(await rex(["api", "call", "-s", sessionId, method, JSON.stringify(args)])) as T;
+    JSON.parse(await rex(["api", "call", "-s", await session(), method, JSON.stringify(args)])) as T;
 
   const findBlock = async (address: string) =>
     (await call<{ blocks?: ReadonlyArray<BlockInfo> | null }>("session.list_blocks", {})).blocks?.find(
@@ -52,8 +75,9 @@ export function rexHost(rex: RexRunner, sessionId: string, parentBlockId = proce
     );
 
   // Rex.app follows only its own selection. Needs Remote Control on in Rex's settings, so it is best effort.
-  const showWindow = (clients: ReadonlyArray<{ client_id: string }>, windowId: string | undefined) =>
-    Promise.all(
+  const showWindow = async (clients: ReadonlyArray<{ client_id: string }>, windowId: string | undefined) => {
+    const sessionId = await session();
+    return Promise.all(
       clients.map((client) =>
         rex([
           "-C",
@@ -65,6 +89,7 @@ export function rexHost(rex: RexRunner, sessionId: string, parentBlockId = proce
         ]).catch(() => undefined),
       ),
     );
+  };
 
   // Puts the subagent's tab after its parent's tab and the subagent tabs already there.
   const placeBelowParent = async (windowId: string | undefined) => {
@@ -102,7 +127,7 @@ export function rexHost(rex: RexRunner, sessionId: string, parentBlockId = proce
       }
     },
     stop: async (address) => {
-      await rex(["block", "close", "-s", sessionId, address]).catch(() => undefined);
+      await rex(["block", "close", "-s", await session(), address]).catch(() => undefined);
     },
     open: async (address, title) => {
       const clients = appClients();
@@ -123,12 +148,12 @@ export function rexHost(rex: RexRunner, sessionId: string, parentBlockId = proce
         await placeBelowParent(windowId).catch(() => undefined);
       }
       await Promise.all([call("session.focus_block", { block_id: address }), showWindow(await clients, windowId)]);
-      if (placeholder) await rex(["block", "close", "-s", sessionId, placeholder]);
+      if (placeholder) await rex(["block", "close", "-s", await session(), placeholder]);
     },
   };
 }
 
 /** Subagents run in Rex blocks when the parent runs in a Rex terminal. */
 export function rexBackendAvailable() {
-  return Boolean(process.env.REX_SESSION && process.env.REX_BLOCK);
+  return Boolean(process.env.REX_BLOCK);
 }
