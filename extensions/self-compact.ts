@@ -122,16 +122,25 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
       ];
     };
 
-    /** The model's own text replaces the conversation; nothing is summarized and nothing is kept. */
-    const handedOff = (event: BoundaryState, handoff: string) => [
-      { type: "compaction" as const, summary: handoff, firstKeptEntryId: null },
-      {
-        type: "custom_message" as const,
-        customType: "self-compact",
-        content: handoffResumeMessage(lastUserText(event.context.contextEntries)),
-        display: false,
-      },
-    ];
+    /** The model's own text replaces the older conversation; the recent tail stays for scrollback. */
+    const handedOff = (event: BoundaryState, handoff: string) => {
+      const entries = event.context.contextEntries;
+      const cutIndex = findCutIndex(entries, DEFAULT_COMPACTION_SETTINGS.keepRecentTokens);
+      const keptUserText = cutIndex === 0 ? undefined : lastUserText(entries.slice(cutIndex));
+      return [
+        {
+          type: "compaction" as const,
+          summary: handoff,
+          firstKeptEntryId: cutIndex === 0 ? null : (entries[cutIndex]?.sourceEntry.id ?? null),
+        },
+        {
+          type: "custom_message" as const,
+          customType: "self-compact",
+          content: handoffResumeMessage(keptUserText === undefined ? lastUserText(entries) : undefined),
+          display: false,
+        },
+      ];
+    };
 
     const compact = async (event: BoundaryState, request: Request, ctx: ExtensionContext): Promise<BoundaryResult> => {
       ctx.ui.setWorkingMessage("Compacting context...");
@@ -169,7 +178,7 @@ export function createSelfCompact(summarize: (pi: ExtensionAPI) => Summarize) {
       promptSnippet: "Compact your own context at a natural stopping point",
       promptGuidelines: [
         "Use compact_context when you finish a phase of work and the next phase needs little of the earlier detail, especially right before a long wait on CI, deployments, or subagents. Do not use it in the middle of a task whose exact earlier output you still need.",
-        'Prefer compact_context mode "handoff" when you know what the next phase needs: write the full continuation prompt in text (goal, state, next steps, IDs, paths, branch names, open questions). Everything else is dropped except the latest user message, so include what you still need from recent tool calls. Use mode "summarize" only when you cannot say what matters; text then optionally steers the summary. Never ask the summarizer to keep text verbatim; use "handoff" for that.',
+        `Prefer compact_context mode "handoff" when you know what the next phase needs: write the full continuation prompt in text (goal, state, next steps, IDs, paths, branch names, open questions). Older history is dropped; only roughly the last ${DEFAULT_COMPACTION_SETTINGS.keepRecentTokens.toLocaleString("en-US")} tokens stay verbatim, so include in text what you still need. Use mode "summarize" only when you cannot say what matters; text then optionally steers the summary. Never ask the summarizer to keep text verbatim; use "handoff" for that.`,
         'Use compact_context timing "now" before work that continues in this run, such as a blocking wait. Use "after_reply" when you are about to end your reply, such as before a non-blocking wait.',
       ],
       parameters: Type.Object({

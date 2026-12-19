@@ -156,7 +156,7 @@ const userEntry = (id: string, text: string) =>
     messages: [{ role: "user", content: [{ type: "text", text }] }],
   }) as unknown as ContextEntry;
 
-test("a handoff replaces the context with the model's text, keeps nothing, and quotes the last user message", async () => {
+test("a handoff replaces older context with the model's text, keeps the recent tail, and quotes a dropped last user message", async () => {
   let summarized = false;
   const { callTool, endTurn } = setup(() => {
     summarized = true;
@@ -174,7 +174,7 @@ test("a handoff replaces the context with the model's text, keeps nothing, and q
   assert.deepEqual(result?.entries?.[0], {
     type: "compaction",
     summary: "Goal: ship it. Next: merge PR 12.",
-    firstKeptEntryId: null,
+    firstKeptEntryId: "a2",
   });
   const resume = result?.entries?.[1];
   assert.equal(resume?.type, "custom_message");
@@ -182,6 +182,19 @@ test("a handoff replaces the context with the model's text, keeps nothing, and q
   assert.match(content, /session_search/);
   assert.match(content, /<user_message>\nplease finish the PR\n<\/user_message>/);
   assert.doesNotMatch(content, /first ask/);
+});
+
+test("a handoff does not quote a last user message that stays in the kept tail", async () => {
+  const { callTool, endTurn } = setup();
+  await callTool("c1", 150_000, "handoff text", undefined, "handoff");
+  const result = await endTurn(["c1"], "completed", [
+    userEntry("u0", "old ask"),
+    entry("a1", "assistant", 400_000),
+    userEntry("u1", "recent ask"),
+    entry("a2", "assistant", 100),
+  ]);
+  assert.equal(result?.entries?.[0]?.type === "compaction" && result.entries[0].firstKeptEntryId, "a1");
+  assert.doesNotMatch(JSON.stringify(result?.entries?.[1]), /user_message/);
 });
 
 test("a handoff is allowed at any context size, a summary is not", async () => {
