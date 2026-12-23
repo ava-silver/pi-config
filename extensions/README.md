@@ -27,7 +27,7 @@
 | `shell.ts` | Runs shell commands with zsh aliases and escalating cancellation. |
 | `skill-anywhere.ts` | Enables skill autocomplete and invocation anywhere in a prompt. |
 | `slack-mcp/` | Searches Slack, reads channels, threads, and files, and creates message drafts. |
-| `spend.ts` | Records session costs and shows spend graphs. |
+| `usage.ts` | Records session costs and token counts; `/spend` shows cost graphs, `/tokens` shows token counts. |
 | `yeet.ts` | Stages, commits, and pushes repository changes through the git workflow. |
 
 `repository-context.ts` stores metadata in `~/.pi/agent/repository-context.json`. Edit a repository entry to correct its GitHub URL, visibility, or `ci` locations, then run `/reload`.

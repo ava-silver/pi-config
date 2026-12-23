@@ -14,8 +14,9 @@ import {
   parseLedgerRecord,
   parseStableSession,
   recordKey,
+  tokensSummary,
   type SpendRecord,
-} from "../spend.ts";
+} from "../usage.ts";
 
 const IndexFile = Type.Object({ sessions: Type.Record(Type.String(), Type.Unknown()) });
 const readIndex = async (cacheDir: string) =>
@@ -248,4 +249,13 @@ test("spend accepts malformed interior lines when the final record is complete",
   );
   const parsed = await parseStableSession(file);
   assert.equal(parsed?.records.length, 1);
+});
+
+test("tokens summary groups assistant responses by UTC day and model", () => {
+  const day = Date.UTC(2026, 11, 22, 12);
+  const text = tokensSummary([
+    record({ key: "assistant:a:1", entryId: "a", timestamp: day, input: 10, output: 2_000, cacheRead: 1_500_000 }),
+    record({ key: "assistant:b:2", entryId: "b", timestamp: day + 1, input: 5, output: 1_000, cacheRead: 0 }),
+  ]);
+  assert.match(text, /2026-12-22\n.*2 req {2}in 15 {2}out 3\.0k {2}cache read 1\.5M/);
 });

@@ -349,6 +349,57 @@ function summary(records: Iterable<SpendRecord>): string {
   ].join("\n");
 }
 
+const formatTokens = (n: number): string =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
+
+type TokenTotals = {
+  responses: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost: number;
+};
+
+const sumTokens = (records: SpendRecord[]): TokenTotals =>
+  records.reduce<TokenTotals>(
+    (total, r) => ({
+      responses: total.responses + 1,
+      input: total.input + r.input,
+      output: total.output + r.output,
+      cacheRead: total.cacheRead + r.cacheRead,
+      cacheWrite: total.cacheWrite + r.cacheWrite,
+      cost: total.cost + r.cost,
+    }),
+    { responses: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+  );
+
+const groupBy = <T>(items: T[], key: (item: T) => string): Map<string, T[]> =>
+  items.reduce(
+    (groups, item) => groups.set(key(item), [...(groups.get(key(item)) ?? []), item]),
+    new Map<string, T[]>(),
+  );
+
+const tokenLine = (label: string, t: TokenTotals): string =>
+  `  ${label}  ${t.responses} req  in ${formatTokens(t.input)}  out ${formatTokens(t.output)}  cache read ${formatTokens(t.cacheRead)}  cache write ${formatTokens(t.cacheWrite)}  ${formatCost(t.cost)}`;
+
+/** Token counts per UTC day and model (the day is the unit provider quotas usually reset on). */
+export function tokensSummary(records: Iterable<SpendRecord>): string {
+  const all = [...new Map([...records].map((r) => [r.key, r])).values()].filter((r) => r.kind === "assistant");
+  const byDay = [...groupBy(all, (r) => new Date(r.timestamp).toISOString().slice(0, 10))].sort(([a], [b]) =>
+    b.localeCompare(a),
+  );
+  return [
+    `Pi tokens (UTC days): ${formatTokens(sumTokens(all).input + sumTokens(all).output)} input+output, ${all.length} responses`,
+    ...byDay.flatMap(([day, dayRecords]) => [
+      day,
+      ...[...groupBy(dayRecords, (r) => `${r.provider}/${r.model}`)].map(([model, rs]) =>
+        tokenLine(model, sumTokens(rs)),
+      ),
+    ]),
+  ].join("\n");
+}
+
 export function graphHtml(records: Iterable<SpendRecord>): string {
   const unique = new Map<string, SpendRecord>();
   for (const record of records) unique.set(record.key, record);
@@ -725,6 +776,19 @@ export default function spendExtension(pi: ExtensionAPI): void {
   };
   pi.on("session_compact", saveCurrentSession);
   pi.on("session_tree", saveCurrentSession);
+
+  pi.registerCommand("tokens", {
+    description: "Show Pi token counts per day and model (usage: /tokens [day|week|month|year|all])",
+    handler: async (args, ctx) => {
+      await store.importSessions();
+      const { since } = parseSpendArgs(args);
+      const report = tokensSummary(
+        [...store.records.values()].filter((record) => since === undefined || record.timestamp >= since),
+      );
+      if (ctx.hasUI) await ctx.ui.editor("Pi tokens", report);
+      else console.log(report);
+    },
+  });
 
   pi.registerCommand("spend", {
     description: "Open Pi spend graphs in the browser (usage: /spend [day|week|month|year|all] [text])",
