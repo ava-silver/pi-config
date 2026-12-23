@@ -13,6 +13,7 @@ const LEGACY_LEDGER_FILES = [join(CACHE_DIR, "spend-v1.jsonl"), join(CACHE_DIR, 
 const IMPORT_CONCURRENCY = 8;
 const IMPORT_RETRIES = 3;
 const GRAPH_FILE = join(CACHE_DIR, "spend.html");
+const TOKENS_GRAPH_FILE = join(CACHE_DIR, "tokens.html");
 const SESSIONS_DIR = join(homedir(), ".pi", "agent", "sessions");
 const MIN_TIMESTAMP = Date.UTC(2000, 0, 1);
 const MAX_TIMESTAMP = Date.UTC(2100, 0, 1);
@@ -400,7 +401,17 @@ export function tokensSummary(records: Iterable<SpendRecord>): string {
   ].join("\n");
 }
 
-export function graphHtml(records: Iterable<SpendRecord>): string {
+type Unit = "money" | "tokens";
+type Metric = { unit: Unit; title: string; noun: string; value: (record: SpendRecord) => number };
+const COST_METRIC: Metric = { unit: "money", title: "Pi spend", noun: "spend", value: (record) => record.cost };
+export const TOKENS_METRIC: Metric = {
+  unit: "tokens",
+  title: "Pi tokens",
+  noun: "tokens",
+  value: (record) => record.input + record.output + record.cacheRead + record.cacheWrite,
+};
+
+export function graphHtml(records: Iterable<SpendRecord>, metric: Metric = COST_METRIC): string {
   const unique = new Map<string, SpendRecord>();
   for (const record of records) unique.set(record.key, record);
   const all = [...unique.values()]
@@ -409,7 +420,7 @@ export function graphHtml(records: Iterable<SpendRecord>): string {
   const modelTotals = new Map<string, number>();
   for (const record of all) {
     const name = `${record.provider}/${record.model}`;
-    modelTotals.set(name, (modelTotals.get(name) || 0) + record.cost);
+    modelTotals.set(name, (modelTotals.get(name) || 0) + metric.value(record));
   }
   const topModelNames = new Set(
     [...modelTotals]
@@ -445,7 +456,7 @@ export function graphHtml(records: Iterable<SpendRecord>): string {
       if (!modelNames.has(`${record.provider}/${record.model}`)) continue;
       const date = new Date(record.timestamp).toISOString().slice(0, 10);
       const index = dateIndexes.get(date);
-      if (index !== undefined) daily[index] = (daily[index] ?? 0) + record.cost;
+      if (index !== undefined) daily[index] = (daily[index] ?? 0) + metric.value(record);
     }
     let running = 0;
     const cumulative = daily.map((cost) => (running += cost));
@@ -456,13 +467,23 @@ export function graphHtml(records: Iterable<SpendRecord>): string {
       cumulative,
     };
   });
-  const data = {
-    dates,
-    models,
-    total: all.reduce((sum, record) => sum + record.cost, 0),
-    sessions: new Set(all.map((record) => record.sessionId)).size,
-    responses: all.length,
-  };
+  const sum = (value: (record: SpendRecord) => number) => all.reduce((total, record) => total + value(record), 0);
+  const counts = [
+    { value: new Set(all.map((record) => record.sessionId)).size, unit: "count", label: "sessions" },
+    { value: all.length, unit: "count", label: "responses" },
+  ];
+  const cards =
+    metric.unit === "money"
+      ? [{ value: sum(metric.value), unit: "money", label: "total" }, ...counts]
+      : [
+          { value: sum(metric.value), unit: "tokens", label: "total" },
+          { value: sum((record) => record.input), unit: "tokens", label: "input" },
+          { value: sum((record) => record.output), unit: "tokens", label: "output" },
+          { value: sum((record) => record.cacheRead), unit: "tokens", label: "cache read" },
+          { value: sum((record) => record.cacheWrite), unit: "tokens", label: "cache write" },
+          ...counts,
+        ];
+  const data = { dates, models, unit: metric.unit, cards };
   const json = JSON.stringify(data).replace(/</g, "\\u003c");
 
   return `<!doctype html>
@@ -470,14 +491,14 @@ export function graphHtml(records: Iterable<SpendRecord>): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pi spend</title>
+<title>${metric.title}</title>
 <style>
 :root { color-scheme: dark; font-family: ui-sans-serif, system-ui, sans-serif; background: #111318; color: #e7e9ee; }
 body { max-width: 1200px; margin: 0 auto; padding: 32px 24px 56px; }
 h1 { margin: 0 0 24px; font-size: 28px; }
-.summary { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px; margin-bottom: 20px; }
 .card, .chart { background: #191c23; border: 1px solid #2a2f3a; border-radius: 12px; }
-.card { min-width: 140px; padding: 14px 18px; }
+.card { min-width: 0; padding: 12px 14px; }
 .card strong { display: block; font-size: 22px; }
 .card span { color: #939aaa; font-size: 13px; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 0 0 20px; color: #c4c8d2; font-size: 13px; }
@@ -485,27 +506,37 @@ h1 { margin: 0 0 24px; font-size: 28px; }
 .chart { padding: 18px; margin-top: 16px; }
 .chart h2 { font-size: 16px; margin: 0 0 12px; }
 canvas { display: block; width: 100%; height: 340px; }
+@media (max-width: 600px) {
+  body { padding: 16px 12px 32px; }
+  h1 { font-size: 22px; margin-bottom: 16px; }
+  .card strong { font-size: 18px; }
+  .chart { padding: 12px; }
+  canvas { height: 260px; }
+}
 .empty { color: #939aaa; padding: 80px 0; text-align: center; }
 </style>
 </head>
 <body>
-<h1>Pi spend</h1>
+<h1>${metric.title}</h1>
 <div class="summary" id="summary"></div>
 <div class="legend" id="legend"></div>
 <div id="charts">
-  <section class="chart"><h2>Daily spend by model</h2><canvas id="daily"></canvas></section>
-  <section class="chart"><h2>Cumulative spend by model</h2><canvas id="cumulative"></canvas></section>
+  <section class="chart"><h2>Daily ${metric.noun} by model</h2><canvas id="daily"></canvas></section>
+  <section class="chart"><h2>Cumulative ${metric.noun} by model</h2><canvas id="cumulative"></canvas></section>
 </div>
 <script>
 const data = ${json};
 const money = value => '$' + value.toFixed(value >= 1 ? 2 : value >= .01 ? 3 : 4);
+const tokens = value => value >= 1e9 ? (value / 1e9).toFixed(1) + 'B' : value >= 1e6 ? (value / 1e6).toFixed(1) + 'M' : value >= 1e3 ? (value / 1e3).toFixed(1) + 'k' : String(Math.round(value));
+const formats = { money, tokens, count: String };
+const axis = formats[data.unit];
 const summary = document.getElementById('summary');
-for (const [value, label] of [[money(data.total), 'total'], [data.sessions, 'sessions'], [data.responses, 'responses']]) {
+for (const { value, unit, label } of data.cards) {
   const card = document.createElement('div');
   const strong = document.createElement('strong');
   const span = document.createElement('span');
   card.className = 'card';
-  strong.textContent = String(value);
+  strong.textContent = formats[unit](value);
   span.textContent = label;
   card.append(strong, span);
   summary.append(card);
@@ -523,10 +554,10 @@ function draw(canvas, mode) {
   const rect = canvas.getBoundingClientRect();
   const ratio = window.devicePixelRatio || 1;
   canvas.width = Math.max(1, Math.floor(rect.width * ratio));
-  canvas.height = Math.floor(340 * ratio);
+  canvas.height = Math.floor(rect.height * ratio);
   const ctx = canvas.getContext('2d');
   ctx.scale(ratio, ratio);
-  const width = rect.width, height = 340;
+  const width = rect.width, height = rect.height;
   const plot = { left: 64, top: 14, right: width - 18, bottom: height - 38 };
   const plotWidth = Math.max(1, plot.right - plot.left);
   const plotHeight = plot.bottom - plot.top;
@@ -536,7 +567,7 @@ function draw(canvas, mode) {
   if (!data.dates.length) {
     ctx.fillStyle = '#939aaa';
     ctx.textAlign = 'center';
-    ctx.fillText('No spend recorded yet', width / 2, height / 2);
+    ctx.fillText('No ${metric.noun} recorded yet', width / 2, height / 2);
     return;
   }
 
@@ -554,7 +585,7 @@ function draw(canvas, mode) {
     const value = max * tick / 4;
     const yy = y(value);
     ctx.beginPath(); ctx.moveTo(plot.left, yy); ctx.lineTo(plot.right, yy); ctx.stroke();
-    ctx.fillText(money(value), plot.left - 8, yy + 4);
+    ctx.fillText(axis(value), plot.left - 8, yy + 4);
   }
 
   const xTicks = Math.min(7, data.dates.length);
@@ -778,15 +809,20 @@ export default function spendExtension(pi: ExtensionAPI): void {
   pi.on("session_tree", saveCurrentSession);
 
   pi.registerCommand("tokens", {
-    description: "Show Pi token counts per day and model (usage: /tokens [day|week|month|year|all])",
+    description: "Open Pi token graphs in the browser (usage: /tokens [day|week|month|year|all] [text])",
     handler: async (args, ctx) => {
       await store.importSessions();
-      const { since } = parseSpendArgs(args);
-      const report = tokensSummary(
-        [...store.records.values()].filter((record) => since === undefined || record.timestamp >= since),
-      );
-      if (ctx.hasUI) await ctx.ui.editor("Pi tokens", report);
-      else console.log(report);
+      const { text, since } = parseSpendArgs(args);
+      const records = [...store.records.values()].filter((record) => since === undefined || record.timestamp >= since);
+      if (text) {
+        const report = tokensSummary(records);
+        if (ctx.hasUI) await ctx.ui.editor("Pi tokens", report);
+        else console.log(report);
+        return;
+      }
+
+      if (!(await openReport(pi, TOKENS_GRAPH_FILE, graphHtml(records, TOKENS_METRIC))))
+        ctx.ui.notify(`Could not open ${TOKENS_GRAPH_FILE}`, "error");
     },
   });
 

@@ -14,6 +14,7 @@ import {
   parseLedgerRecord,
   parseStableSession,
   recordKey,
+  TOKENS_METRIC,
   tokensSummary,
   type SpendRecord,
 } from "../usage.ts";
@@ -258,4 +259,11 @@ test("tokens summary groups assistant responses by UTC day and model", () => {
     record({ key: "assistant:b:2", entryId: "b", timestamp: day + 1, input: 5, output: 1_000, cacheRead: 0 }),
   ]);
   assert.match(text, /2026-12-22\n.*2 req {2}in 15 {2}out 3\.0k {2}cache read 1\.5M/);
+});
+
+test("token graph charts total tokens per model and day", () => {
+  const html = graphHtml([record({ input: 10, output: 20, cacheRead: 30, cacheWrite: 40 })], TOKENS_METRIC);
+  assert.match(html, /<title>Pi tokens<\/title>/);
+  assert.match(html, /"unit":"tokens"/);
+  assert.match(html, /"daily":\[100\]/);
 });
