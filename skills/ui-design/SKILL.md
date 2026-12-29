@@ -15,6 +15,16 @@ description: 'Guidance for designing UI/UX'
 - No eyebrow labels, zero-padded numbering ("01", "02"), or all caps.
 - Never join words with separator characters (`word · word`, `a | b`). Use a layout that fits the content.
 
+## Microcopy
+
+- Keep the facts that change a user's decision, even when they add words. Only state what the code does; don't invent policies, deadlines, or guarantees.
+- Label controls by what distinguishes the choices (request vs. join, open a picker vs. run, close vs. decline).
+- Scope: name the affected object, account, or count. Selected rows, the page, all matches, and the workspace are different scopes.
+- Access: role, seat cost, and sign-in status are separate. Keep the qualifying noun if shortening would broaden access.
+- Commitment: say when access ends, what is refunded or still due, and whether removal is trash or permanent.
+- Don't announce undo, retry, or similar safety nets before the action. Mention them in the feedback after it, once the user needs them.
+- Errors say what failed, what survived, and how to recover. Feedback matches pending, sent, or delivered.
+
 ## Less UI
 
 - Be as minimal as reasonably possible. A page shouldn't feel busy or overwhelm the user with text or busy UI
