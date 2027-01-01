@@ -1,9 +1,9 @@
 ---
-name: phone-adb
+name: nix-on-droid-adb
 description: 'Run adb against this phone or Google TV Streamer from inside nix-on-droid over Wireless debugging. Use when you need an adb shell, to install or inspect apps, grant permissions, or read logcat on the device. Triggers: "adb", "wireless debugging", "logcat", "pm grant".'
 ---
 
-# Phone ADB
+# Nix-on-Droid ADB
 
 `adb` (from `android-tools`, in `hosts/phone/default.nix`) talks to this phone's own adbd over Wireless debugging. Wi-Fi must be connected; the connection port changes whenever Wireless debugging toggles or the phone reboots. This build has no mDNS, so ports come from the settings screen.
 
