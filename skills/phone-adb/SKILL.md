@@ -1,6 +1,6 @@
 ---
 name: phone-adb
-description: 'Run adb against this phone from inside nix-on-droid over Wireless debugging. Use when you need an adb shell, to install or inspect apps, grant permissions, or read logcat on this phone. Triggers: "adb", "wireless debugging", "logcat", "pm grant".'
+description: 'Run adb against this phone or Google TV Streamer from inside nix-on-droid over Wireless debugging. Use when you need an adb shell, to install or inspect apps, grant permissions, or read logcat on the device. Triggers: "adb", "wireless debugging", "logcat", "pm grant".'
 ---
 
 # Phone ADB
@@ -23,6 +23,16 @@ Pairing persists across reboots (keys live in `~/.android`). Connecting needs th
 2. Pair: `adb pair <ip>:<pairing-port> <code>`
 3. Ask for the port on the main Wireless debugging screen (it differs from the pairing port), then `adb connect <ip>:<port>`.
 4. Confirm with `adb devices` and `adb shell id` (expect `uid=2000(shell)`).
+
+## Google TV Streamer (`tv` host)
+
+The TV runs the `tv` host (`NIX_DROID_HOST=tv`). It needs the `master` build of ava-silver/nix-on-droid-app (32-bit app, aarch64 bootstrap). The settings screen can't stay open beside the terminal, so skip pairing:
+
+1. From another machine that already has adb access, run `adb tcpip 5555` against the TV. Otherwise pair once with `tv-adb pair <pairing-port> <code>` and run `tv-adb connect <port>`, which pins 5555 itself.
+2. In the TV terminal, run `tv-adb connect`. It connects to `localhost:5555`; accept the **Allow debugging** prompt with the remote and tick **Always allow**.
+3. Confirm with `adb -s localhost:5555 shell id`.
+
+Port 5555 resets on reboot. Drive the TV terminal from a remote machine with `adb shell input text '<text>'` followed by `input keyevent KEYCODE_ENTER`. Sideloading needs `settings put global verifier_verify_adb_installs 0` first, because Play Protect blocks the install; delete the setting afterward.
 
 ## Tips
 
