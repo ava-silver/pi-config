@@ -52,7 +52,7 @@ import {
   STATUS_PILL,
   statusCounts,
 } from "../shared/footer-segments.ts";
-import { resolveStandaloneChildProjectTrust } from "../shared/child-session.ts";
+import { resolveChildModel, resolveStandaloneChildProjectTrust } from "../shared/child-session.ts";
 import {
   createDefaultSubagentManager,
   MAX_TRACKED,
@@ -545,14 +545,21 @@ function registerSubagentLifecycle(pi: ExtensionAPI, background: BackgroundHub, 
   });
 }
 
+/** OpenCode models can bill per token, so the user must approve each one before a subagent runs on it. */
+const isOpencodeProvider = (provider: string) => provider === "opencode-go" || provider === "opencode";
+
 function registerSpawnTool(pi: ExtensionAPI, controller: SubagentController) {
+  const approvedModels = new Set<string>();
   pi.on("session_start", (_event, ctx) => {
+    approvedModels.clear();
     const modelOptions: ScopedModelOption[] = [
       ...new Map(
-        ctx.scopedModels.map(({ model }) => {
-          const id = `${model.provider}/${model.id}`;
-          return [id, { id, inputCost: model.cost.input, outputCost: model.cost.output }] as const;
-        }),
+        ctx.scopedModels
+          .filter(({ model }) => !isOpencodeProvider(model.provider))
+          .map(({ model }) => {
+            const id = `${model.provider}/${model.id}`;
+            return [id, { id, inputCost: model.cost.input, outputCost: model.cost.output }] as const;
+          }),
       ).values(),
     ]
       .toSorted((a, b) => a.inputCost + a.outputCost - (b.inputCost + b.outputCost) || a.id.localeCompare(b.id))
@@ -598,6 +605,21 @@ function registerSpawnTool(pi: ExtensionAPI, controller: SubagentController) {
           throw new Error(`working_dir is not a directory: ${cwd}`);
         const model = params.model.trim();
         if (!model) throw new Error("model is required.");
+        const resolved = resolveChildModel(ctx.modelRegistry, model, ctx.model);
+        const resolvedId = resolved && `${resolved.provider}/${resolved.id}`;
+        if (resolved && resolvedId && isOpencodeProvider(resolved.provider) && !approvedModels.has(resolvedId)) {
+          const approved =
+            ctx.hasUI &&
+            (await ctx.ui.confirm(
+              "Allow paid subagent model?",
+              `${resolvedId} may cost money. Allow it for this session?`,
+            ));
+          if (!approved)
+            throw new Error(
+              `${resolvedId} is not allowed for subagents without user approval. Use a non-OpenCode model, or ask the user to approve it.`,
+            );
+          approvedModels.add(resolvedId);
+        }
         const title = params.name.trim().slice(0, 160) || "subagent";
         const snap = await manager.spawn({
           prompt: params.prompt,

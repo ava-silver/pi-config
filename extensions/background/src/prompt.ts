@@ -30,7 +30,7 @@ export function buildSubagentSpawnToolDescription(modelOptions: readonly ScopedM
     ? "Children cannot orchestrate more agents and cannot see this conversation."
     : "Children cannot orchestrate more agents or ask the user directly, and cannot see this conversation.";
   return (
-    `Spawn a background subagent: ${kind}. Spawning starts work in the background and returns an id immediately. You can message the subagent, and wait for, inspect, or cancel it with the wait and background_tasks tools. Its result is delivered automatically when it settles. ${limits} Costly to start; prefer doing small or context-dependent work yourself. Give the child enough context to start; it can ask you through ask_parent for clarification, decisions, or missing context that could improve the result. Max 16 subagents can run at once.` +
+    `Spawn a background subagent: ${kind}. Spawning starts work in the background and returns an id immediately. You can message the subagent, and wait for, inspect, or cancel it with the wait and background_tasks tools. Its result is delivered automatically when it settles. ${limits} Costly to start; prefer doing small or context-dependent work yourself. Give the child enough context to start; it can ask you through ask_parent for clarification, decisions, or missing context that could improve the result. Max 16 subagents can run at once. OpenCode models ("opencode-go/*", "opencode/*") can cost money: they are omitted from the list below and need user approval when spawned.` +
     scopedModels
   );
 }
