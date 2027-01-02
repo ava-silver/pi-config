@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
+import { fetchAllContentInWorker, offloadFetchAll } from "./shared/fetch-in-worker.ts";
 import { toolCall } from "./shared/tool-call.ts";
 
 interface SearchResult {
@@ -33,11 +34,13 @@ interface WebAccessModules {
       extensionContext: ExtensionContext;
     },
   ) => Promise<{ answer: string; results: SearchResult[]; provider: string }>;
-  fetchAllContent: (urls: string[], signal?: AbortSignal) => Promise<FetchedContent[]>;
   generateId: () => string;
   storeResult: (id: string, data: Record<string, unknown>) => void;
   storeFetchedContentResult: (id: string, data: Record<string, unknown>) => Record<string, unknown>;
 }
+
+// pi-web-access (patched, see patches/) calls this for every page fetch, so fetch_content parses off the UI thread too.
+(globalThis as Record<symbol, unknown>)[Symbol.for("pi-web-access.fetchAllOffload")] = offloadFetchAll;
 
 const importWebAccess = <T>(file: string): Promise<T> =>
   import(new URL(`./node_modules/pi-web-access/${file}`, import.meta.url).href) as Promise<T>;
@@ -50,7 +53,6 @@ function getWebAccess(): Promise<WebAccessModules> {
       const indexModule = await importWebAccess<{ default: WebAccessModules["register"] }>("index.ts");
       // gemini-search.ts is the multi-provider search router (named after Gemini, its original backend)
       const searchModule = await importWebAccess<Pick<WebAccessModules, "search">>("gemini-search.ts");
-      const extractModule = await importWebAccess<Pick<WebAccessModules, "fetchAllContent">>("extract.ts");
       const storageModule =
         await importWebAccess<Pick<WebAccessModules, "generateId" | "storeResult" | "storeFetchedContentResult">>(
           "storage.ts",
@@ -58,7 +60,6 @@ function getWebAccess(): Promise<WebAccessModules> {
       return {
         register: indexModule.default,
         search: searchModule.search,
-        fetchAllContent: extractModule.fetchAllContent,
         generateId: storageModule.generateId,
         storeResult: storageModule.storeResult,
         storeFetchedContentResult: storageModule.storeFetchedContentResult,
@@ -177,7 +178,8 @@ export default function webSearch(pi: ExtensionAPI): void {
       pi.appendEntry("web-search-results", searchData);
 
       const urls = responses.flatMap((response) => response.results.map((result) => result.url));
-      const fetched = urls.length === 0 ? [] : await webAccess.fetchAllContent([...new Set(urls)], signal);
+      const fetched =
+        urls.length === 0 ? [] : await fetchAllContentInWorker<FetchedContent>([...new Set(urls)], signal);
       const fetchId = fetched.length === 0 ? undefined : webAccess.generateId();
       if (fetchId) {
         const fetchData = webAccess.storeFetchedContentResult(fetchId, {

@@ -6,6 +6,7 @@
 - Add shared code only when at least two extensions use it.
 - Start long-lived resources during `session_start` and stop them idempotently during `session_shutdown`.
 - Defer blocking work (I/O, computation) to `session_start` or later; top-level `await` in extension modules runs synchronously during startup and delays time-to-prompt.
+- Never block the UI thread. Run CPU-heavy work (parsing, compression, hashing, large JSON or regex passes, transpiling) in a `worker_threads` Worker or a child process, and pass plain data across the boundary. Keep the main thread to I/O orchestration and rendering. Assume a slow, low-memory machine.
 - Guard terminal components with `ctx.mode === "tui"` and dialogs with `ctx.hasUI`.
 - Pass cancellation signals to async work and set intentional deadlines for external I/O.
 - Truncate custom-tool output to Pi's exported byte and line limits. Save full output to a secure artifact when needed.

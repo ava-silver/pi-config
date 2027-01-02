@@ -1,0 +1,25 @@
+diff --git a/web-tool-core.ts b/web-tool-core.ts
+index e2feaa5dce078eff88a2fe59090ad7bbb2d1b073..eb1e6d91eb136ada7b98dab13ec75f2d55a744eb 100644
+--- a/web-tool-core.ts
++++ b/web-tool-core.ts
+@@ -283,12 +283,20 @@ export function expandQueryString(query: unknown): string[] {
+ 	return [query];
+ }
+ 
++type FetchAllOffload = (urls: string[], signal?: AbortSignal, options?: ExtractOptions) => Promise<ExtractedContent[] | undefined>;
++export const FETCH_ALL_OFFLOAD = Symbol.for("pi-web-access.fetchAllOffload");
++
+ let extractModulePromise: Promise<typeof import("./extract.ts")> | undefined;
+ export async function fetchAllContent(
+ 	urls: string[],
+ 	signal?: AbortSignal,
+ 	options?: ExtractOptions,
+ ): Promise<ExtractedContent[]> {
++	// A host can install an offload that runs the fetch elsewhere (such as a worker thread) so HTML
++	// parsing stays off its UI thread. It returns undefined to decline, and the fetch then runs here.
++	const offload = (globalThis as Record<symbol, FetchAllOffload | undefined>)[FETCH_ALL_OFFLOAD];
++	const offloaded = await offload?.(urls, signal, options);
++	if (offloaded) return offloaded;
+ 	const extractModule = await (extractModulePromise ??= import("./extract.ts"));
+ 	return extractModule.fetchAllContent(urls, signal, options);
+ }
